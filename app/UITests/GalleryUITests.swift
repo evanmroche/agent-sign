@@ -234,17 +234,27 @@ final class GalleryUITests: XCTestCase {
     private func checkTheRoom(_ size: String) throws {
         let room = Self.room, actions = ["deny", "approve", "tryagain", "denyagain", "openapp", "close", "checkagain"]
         var problems: [String] = [], count = 0
+        func look(_ card: XCUIElement, _ query: XCUIElementQuery, _ name: String) -> ([String], Int) {
+            var found: [String] = []
+            let frame = card.frame, buttons = query.allElementsBoundByIndex
+            if frame.height > room + 0.5 { found.append("\(name): the card is \(frame.height) high, and \(room) show") }
+            for b in buttons where b.frame.minY < frame.minY || b.frame.maxY > frame.minY + room {
+                found.append("\(name): \(b.label) ends at \(b.frame.maxY - frame.minY), and \(room) show")
+            }
+            return (found, buttons.count)
+        }
         let app = try walk("phase.,refused.", looks: "light", size: size, room: room) { app, _, name in
             let card = app.descendants(matching: .any)["sample.card"]
             guard card.exists else { return } // Not a card of a request.
-            Self.waitUntilStill(card)
-            let frame = card.frame
-            if frame.height > room + 0.5 { problems.append("\(name): the card is \(frame.height) high, and \(room) show") }
-            let buttons = app.buttons.matching(NSPredicate(format: "identifier IN %@", actions.map { "card.\($0)" })).allElementsBoundByIndex
-            count += buttons.count
-            for b in buttons where b.frame.minY < frame.minY || b.frame.maxY > frame.minY + room {
-                problems.append("\(name): \(b.label) ends at \(b.frame.maxY - frame.minY), and \(room) show")
-            }
+            // The card and its buttons move one after the other. A fault stays, so only one that stays for 5 seconds counts.
+            let end = Date().addingTimeInterval(5)
+            var found: [String] = [], buttons = 0
+            repeat {
+                Self.waitUntilStill(card)
+                (found, buttons) = look(card, app.buttons.matching(NSPredicate(format: "identifier IN %@", actions.map { "card.\($0)" })), name)
+            } while !found.isEmpty && Date() < end
+            problems += found
+            count += buttons
         }
         app.terminate()
         XCTAssertGreaterThan(count, 40, "the walk found no buttons")
