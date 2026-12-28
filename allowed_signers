@@ -3,5 +3,5 @@
 # install and checks each new commit on main against that copy, so a change here takes effect
 # only through a commit that a key in the old copy signed.
 # To revoke a key, delete its line. Do not use valid-before: the signer chooses the commit date.
-owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJutb5w59Y6enBVKXBqVKVAoKloC3jRtm6gWxD8F68waop+LQxo491JPwCZMg8SKCELhfvyx2mRqqf518di8niI= iphone-agent-sign-git
+owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBIvQmVs9wqQdrETYN90D65DjJxV7TCZWIrkkgHok6kJ/a6jWWL8xABUHih9/K4DbX/l+EqnB+vpYriRXktzDO38= iphone-agent-sign-git
 owner namespaces="git" ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBFBuN3VlGu2NhJwgwhSYJcUVdR4VN7mJpVeHtxHOZlFP0WsIP5jaL+6uH1dkVeYJNMR8tWKAdyIOXN5oZDBYm1g= yubikey-yk-git
