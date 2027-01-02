@@ -15,6 +15,8 @@
 # With no part on a terminal, it asks for each part. With no part and no terminal, it stops.
 # The relay needs its phone URL: AGENT_SIGN_RELAY_URL, or the url in ~/.config/agent-sign/config.json.
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 
 usage() { sed -n 3,16p "$0" | sed 's/^# \{0,1\}//'; }
 

@@ -19,6 +19,8 @@
 # program that runs as you: such a program can still talk to the macOS ssh-agent directly.
 # Only POSIX sh, launchctl, git, and ssh-add.
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 
 state=$HOME/.local/state/agent-sign
 relay_sock=${AGENT_SIGN_SOCK:-$state/run/agent.sock}

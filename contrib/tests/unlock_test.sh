@@ -34,7 +34,10 @@ sed -e 's/HostName .*/HostName 127.0.0.1/' -e "s/  User .*/  User $me/" -e "s/  
 ssh-agent -a "$T/agent.sock" >"$T/agent.env"
 trap 'SSH_AGENT_PID=$(sed -n "s/^SSH_AGENT_PID=\([0-9]*\).*/\1/p" "$T/agent.env") ssh-agent -k >/dev/null 2>&1; cleanup' EXIT
 export AGENT_SIGN_SSH_CONFIG=$T/ssh_config AGENT_SIGN_SOCK=$T/agent.sock AGENT_SIGN_UNLOCK_CONF=$T/none
-unset XDG_RUNTIME_DIR
+# The unlock makes its key in here, not in the shared /tmp, so that more than one copy of this test can run at a time.
+export XDG_RUNTIME_DIR=$T/keys
+mkdir -m 0700 "$XDG_RUNTIME_DIR"
+keys() { find "$XDG_RUNTIME_DIR" -mindepth 1 | wc -l; }
 uid=$(id -u)
 unlock() { "$T/bin/agent-sign-unlock" 2>&1; }
 lock() { "$T/bin/agent-sign-lock" 2>&1; }
@@ -90,7 +93,18 @@ eq "exit status" "$rc" 1
 has "says why" "$out" "the certificate has no usable end time"
 eq "no connection" "$(logins)" 0
 eq "no master" "$(masters)" 0
-eq "the key is gone" "$(find /tmp -maxdepth 1 -name 'agent-sign-unlock.*' -user "$me" | wc -l)" 0
+eq "the key is gone" "$(keys)" 0
+asked >/dev/null
+
+echo "== the terminal closes during the approval"
+# The hangup goes to each process of the terminal.
+WAIT=30 setsid "$T/bin/agent-sign-unlock" >/dev/null 2>&1 & a=$!
+for _ in {1..50}; do [ -e "$T/asked" ] && break; sleep 0.1; done
+eq "the key is there" "$(find "$XDG_RUNTIME_DIR" -name key | wc -l)" 1
+kill -HUP -- "-$(pgrep -f "$T/bin/agent-sign-unlock" | head -n 1)"
+wait $a
+eq "the key is gone" "$(keys)" 0
+eq "no connection" "$(logins)" 0
 asked >/dev/null
 
 echo "== two unlocks at once"
@@ -104,7 +118,7 @@ has "the second says so" "$(cat "$T/two")" "^Already unlocked"
 eq "the phone was asked once" "$(asked)" 1
 eq "one connection" "$(logins)" 1
 if flock -n "$T/run/$uid"/*.lock true; then ok "the master does not hold the lock"; else bad "the lock is still held"; fi
-eq "the key is gone" "$(find /tmp -maxdepth 1 -name 'agent-sign-unlock.*' -user "$me" | wc -l)" 0
+eq "the key is gone" "$(keys)" 0
 eq "ssh server works" "$(on_server echo hi)" hi
 out=$(lock); rc=$?
 eq "lock: exit status" "$rc" 0

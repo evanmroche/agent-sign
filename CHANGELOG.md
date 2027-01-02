@@ -14,6 +14,19 @@ release gets fixes.
   no longer limits these logins. To keep a lower limit for every connection, set `HARD_MAX`.
   When the cap cannot read the end time in the certificate, often because of a wrong `RELAY_NAME`, such a login now ends
   after 15 minutes.
+- **The updater of a Linux relay works with Git 3.0.** Its new defaults stopped each check. Update each relay before its
+  server gets Git 3.0.
+- **The updater never installs a lower version.** It refuses a release whose version number is lower than the installed one. It
+  also stops a fetch that writes a file over 1 GiB.
+- **A restart of the relay by hand does not stop an update.** Before, the updater then went back, and skipped the release.
+- **The Linux `install.sh` keeps the way back.** A second run of the same version no longer replaces the files for
+  `--rollback`.
+- **The Mac relay installer checks the URL of the phone.** It names each value that has no effect. After a first install that
+  fails, it turns the relay off. An update keeps the port and the folder of the installed relay. When a move to another folder
+  fails, the old relay runs on.
+- **`build.sh` deletes no other files.** It empties only a folder that holds nothing but an older bundle.
+- **The session cap says more.** It warns about a bad `LOGIN_FP_FILE` and about MD5 fingerprints. A wrong number in its config no
+  longer stops it. Install the cap and `agent-sign-unlock` again by hand.
 - **The setup of SSH access names a limit.** A session can add its own key to `~/.ssh/authorized_keys`, and log in after the
   time ends. The app and the guides say so now. [contrib/README.md](contrib/README.md#on-the-server) has a safer file.
 

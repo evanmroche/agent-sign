@@ -15,10 +15,12 @@
 #   4  root installed the relay      8  the new relay did not work, and the old one does not run.
 #   1  another failure
 # After HUP, INT, or TERM it first puts back the old relay, and then the exit code is 1, 7, or 8.
-# Environment: AGENT_SIGN_BIN (default ~/.local/bin), AGENT_SIGN_NAME (default mac),
+# Environment: AGENT_SIGN_BIN (default: the folder of the installed relay, or ~/.local/bin), AGENT_SIGN_NAME (default mac),
 # AGENT_SIGN_PORT (local relay port, default 7443),
 # AGENT_SIGN_INSTALL_IDLE_WAIT (how long --update waits for pending requests, default 120 seconds).
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 
 dry=0 from="" update=0
 while [ $# -gt 0 ]; do
@@ -45,7 +47,6 @@ fi
 [ "$(uname -s)" = Darwin ] || [ "$dry" = 1 ] || { echo "this script is for macOS" >&2; exit 1; }
 
 here=$(cd "$(dirname "$0")" && pwd)
-bin=${AGENT_SIGN_BIN:-$HOME/.local/bin}
 name=${AGENT_SIGN_NAME:-mac}
 port=${AGENT_SIGN_PORT:-7443}
 cfgdir=$HOME/.config/agent-sign
@@ -57,6 +58,10 @@ plist=$HOME/Library/LaunchAgents/$label.plist
 domain=gui/$(id -u)
 log=$HOME/Library/Logs/agent-sign.log
 previous=$state/previous
+# The LaunchAgent names the folder of the installed relay.
+installed_bin() { sed -n 's|^[[:space:]]*<string>\(/.*\)/agent-sign</string>.*|\1|p' "$plist" 2>/dev/null | head -n 1; }
+bin=${AGENT_SIGN_BIN:-$(installed_bin)}
+bin=${bin:-$HOME/.local/bin}
 # It exists while the installed files can be a mix. Then $previous holds the good ones.
 mark=$state/installing
 files="agent-sign agent-sign-git agent-sign-git-setup agent-sign-mac"
@@ -74,6 +79,13 @@ put() {
 # The phone takes only such a name from a pairing link. An existing config.json keeps its name.
 if [ "$update" = 0 ] && [ ! -e "$cfgdir/config.json" ] && ! printf '%s\n' "$name" | LC_ALL=C grep -Eqx '[a-z0-9-]{1,32}'; then
   echo "AGENT_SIGN_NAME must be 1 to 32 of a-z, 0-9, and -, not '$name'" >&2
+  exit 2
+fi
+
+# The same rule as install.sh for Linux. A wrong URL in a new config.json would stay there.
+if [ "$update" = 0 ] && [ ! -e "$cfgdir/config.json" ] &&
+  ! printf '%s' "$url" | tr '\n' ' ' | LC_ALL=C grep -Eqx 'https://([A-Za-z0-9._-]+|\[[0-9a-fA-F:.]+\])(:[0-9]{1,5})?/?'; then
+  echo "the phone URL must be https://<host> or https://<host>:<port>, with no path, not '$url'" >&2
   exit 2
 fi
 
@@ -165,6 +177,9 @@ go_back() {
   stop_relay
   start || return 1
   rm -f "$mark"
+  # After a failed move to another folder, the earlier relay is not in $bin.
+  earlier=$(installed_bin)
+  bin=${earlier:-$bin}
   answers
 }
 
@@ -175,8 +190,7 @@ if [ "$update" = 1 ]; then
     [ ! -e "$daemons/$label.plist" ] || stop 4 "root installed the relay on this Mac. Update it by hand"
     stop 3 "there is no relay of yours on this Mac"
   fi
-  # The LaunchAgent names the folder of the installed relay.
-  bin=$(sed -n 's|^[[:space:]]*<string>\(/.*\)/agent-sign</string>.*|\1|p' "$plist" | head -n 1)
+  bin=$(installed_bin)
   [ -n "$bin" ] && [ -x "$bin/agent-sign" ] || stop 3 "$plist names no relay"
   [ -w "$bin" ] && [ -w "$bin/agent-sign" ] || stop 4 "you cannot write $bin/agent-sign. Update the relay by hand"
   # wait_idle waits until no request is pending, because a restart fails them.
@@ -262,8 +276,19 @@ run mkdir -p "$bin" "$cfgdir" "$state" "$HOME/Library/Logs" "$HOME/Library/Launc
 run chmod 0700 "$cfgdir" "$state"
 
 # 3. The config, only if there is none. The APNs block is added when apns.p8 is in place.
+wrote=0
 if [ -e "$cfgdir/config.json" ]; then
   echo "kept $cfgdir/config.json"
+  config=$(tr -d '[:space:]' < "$cfgdir/config.json")
+  for v in "\"url\":\"$url\"" ${AGENT_SIGN_NAME:+"\"name\":\"$name\""} ${AGENT_SIGN_PORT:+"\"listen\":\"127.0.0.1:$port\""}; do
+    case $config in
+      *"$v"*) ;;
+      *) echo "It does not have $v, so that value has no effect. Edit the file, then: launchctl kickstart -k $domain/$label" ;;
+    esac
+  done
+  # The next steps name the port that the relay uses.
+  p=$(printf '%s\n' "$config" | sed -n 's/.*"listen":"[^"]*:\([0-9]\{1,5\}\)".*/\1/p')
+  port=${p:-$port}
   if ! grep -q '"local_url"' "$cfgdir/config.json"; then
     echo "For the desk app's offline fallback, add \"local_url\": \"http://<the listen address>\" to it,"
     echo "or run on the desk: agent-sign-desk local <relay name> http://<the listen address>"
@@ -288,6 +313,8 @@ else
   "rate": {"max": 120, "window_seconds": 600}
 }
 CFG
+  # With an apns block, the owner edits this file next, so a failed run keeps it.
+  [ -n "$apns" ] || wrote=1
 fi
 
 # 4. agent.env: what an agent sources to use the relay. agent-sign-git-setup --env adds git later.
@@ -300,21 +327,58 @@ else
   printf "export SSH_AUTH_SOCK='%s'\n" "$state/run/agent.sock" | put "$cfgdir/agent.env" 0644
 fi
 
+# drop_config: after a failed first install, the next run must be able to write a config from other arguments.
+drop_config() {
+  [ "$wrote" = 1 ] || return 0
+  rm -f "$cfgdir/config.json"
+  echo "Removed the new $cfgdir/config.json." >&2
+}
+# keep_old_plist: for a move to another folder. $previous holds only files of the same folder.
+old_bin=$(installed_bin)
+old_plist=$state/$label.plist.old
+keep_old_plist() {
+  rm -f "$old_plist"
+  [ ! -d "$previous" ] && [ -n "$old_bin" ] && [ "$old_bin" != "$bin" ] && [ -x "$old_bin/agent-sign" ] || return 0
+  cp -p "$plist" "$old_plist"
+}
+
 # 5. The files and the LaunchAgent. Replace a loaded copy, so an update takes effect.
 if [ "$dry" = 1 ]; then
   echo "+ install $files from $from in $bin"
   echo "+ write $plist"
   stop_relay
   start
-elif prepare_new && replace; then
-  rm -f "$mark"
+elif ! prepare_new || ! keep_old_plist; then
+  # Nothing is replaced yet, so a relay that runs goes on.
+  clean_new
+  rm -f "$old_plist"
+  drop_config
+  echo "Could not write the new files for $bin. No installed file changed." >&2
+  exit 1
+elif replace; then
+  rm -f "$mark" "$old_plist"
   echo "The relay runs: $("$bin/agent-sign" version)"
 else
   echo "The relay does not start. The end of $log:" >&2
   tail -n 10 "$log" >&2 || true
   fix="Fix the cause (often $cfgdir/config.json, or a port in use), then run this script again."
-  if [ ! -d "$previous" ]; then
-    echo "$fix" >&2
+  if [ -e "$old_plist" ]; then
+    # The new relay is in another folder, so the files of the old one are still there.
+    clean_new
+    stop_relay
+    bin=$old_bin
+    if mv -f "$old_plist" "$plist" && start && answers; then
+      echo "The old relay in $bin runs again. The new one is not installed." >&2
+    else
+      echo "The old relay in $bin does not start either. $fix" >&2
+    fi
+  elif [ ! -d "$previous" ]; then
+    # Without this, launchd starts the relay again and again, also at each login.
+    clean_new
+    stop_relay
+    rm -f "$plist"
+    drop_config
+    echo "There is no earlier relay to go back to, so the relay is off now. $fix" >&2
   elif go_back; then
     echo "The old relay runs again. The update is not installed." >&2
   else

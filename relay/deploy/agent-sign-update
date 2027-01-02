@@ -60,6 +60,8 @@ settle=${AGENT_SIGN_UPDATE_SETTLE:-10}
 request_gap=${AGENT_SIGN_UPDATE_REQUEST_GAP:-600}
 # How long to wait between two looks at an update that runs, in seconds.
 request_poll=${AGENT_SIGN_UPDATE_REQUEST_POLL:-5}
+# The largest file that the sandbox may write. The server of the repo decides how much it sends.
+max_file=${AGENT_SIGN_UPDATE_MAX_FILE:-1G}
 
 log() { echo "update: $*"; }
 die() { echo "update: $*" >&2; exit 1; }
@@ -89,10 +91,11 @@ has_secret() {
   return 1
 }
 
-# git with no global or system config and no replace objects.
+# git with no global or system config and no replace objects. Git 3.0 makes new repos with SHA-256, and does not use a
+# bare repo that it finds by itself. Older versions ignore a setting that they do not know.
 g() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 GIT_NO_REPLACE_OBJECTS=1 GIT_TERMINAL_PROMPT=0 \
-    git -c protocol.ext.allow=never "$@"
+    GIT_DEFAULT_HASH=sha1 git -c protocol.ext.allow=never -c safe.bareRepository=all "$@"
 }
 
 # verify <git dir> <commit> <allowed_signers>: true when a key in the file signed the commit with
@@ -158,6 +161,21 @@ version_of() {
     sed 's/^\(.*[^0-9a-f]\)\{0,1\}\([0-9a-f]\{40\}\)\([^0-9a-f].*\)\{0,1\}$/\2/'
 }
 installed_version() { version_of "$bin/agent-sign"; }
+
+# installed_release: the release that the installed relay reports, for example 1.4.0.
+installed_release() { "$bin/agent-sign" version 2>/dev/null | sed -n '1{s/^agent-sign //;s/+.*//;p;}'; }
+
+# is_lower <release> <release>: true when both are version numbers, and the first one is lower.
+is_lower() {
+  printf '%s\n%s\n' "$1" "$2" | awk -F. '
+    !/^[0-9]+(\.[0-9]+)?(\.[0-9]+)?$/ { bad = 1 }
+    { for (i = 1; i <= 3; i++) v[NR, i] = $i + 0 }
+    END {
+      if (bad || NR != 2) exit 1
+      for (i = 1; i <= 3; i++) if (v[1, i] != v[2, i]) exit !(v[1, i] < v[2, i])
+      exit 1
+    }'
+}
 
 # A failure that may not be the fault of the commit. <file> holds "<commit> <tries> <time>".
 # A commit gets 3 tries, then one each day.
@@ -276,7 +294,7 @@ sandbox() {
   done
   systemd-run --quiet --wait --pipe --collect --unit=agent-sign-update-check \
     -p DynamicUser=yes -p StateDirectory=agent-sign-update-check -p StateDirectoryMode=0700 \
-    -p RuntimeMaxSec=900 -p Nice=10 -p UMask=0022 \
+    -p RuntimeMaxSec=900 -p "LimitFSIZE=$max_file" -p Nice=10 -p UMask=0022 \
     -p ProtectHome=yes -p PrivateDevices=yes -p ProtectKernelTunables=yes \
     -p ProtectKernelModules=yes -p ProtectKernelLogs=yes -p ProtectControlGroups=yes \
     -p ProtectClock=yes -p ProtectHostname=yes -p RestrictNamespaces=yes -p RestrictRealtime=yes \
@@ -494,6 +512,12 @@ cmd_check() {
     log "no update: the newest commit $newest is signed, but it is not a release"
     return 0
   fi
+  # The owner can install a newer relay by hand, and a mirror can be old. The build takes the version from the same word.
+  release=$(printf '%s\n' "$subject" | awk '{ print $4 }')
+  has=$(installed_release)
+  if is_lower "$release" "$has"; then
+    die "refuse $newest: its version $release is lower than the installed version $has. To go back, install the older version by hand"
+  fi
   # A clean extract of the commit. Only relay/ and allowed_signers.
   mkdir -p export.tmp/tree
   g -C src.git archive --format=tar "$newest" relay allowed_signers > tree.tar ||
@@ -554,9 +578,11 @@ cmd_fetch() {
   publish checking
   rm -rf "$src" "$src.new"
   cp "$etc/allowed_signers" "$etc/checked-signers"
-  rc=0
-  out=$(sandbox check 2>&1) || rc=$?
-  out=$(printf '%s\n' "$out" | tr -cd '[:print:]\n')
+  # The server of the repo can send text with no end. Keep only the last part of it. The line with the exit code comes
+  # from this shell.
+  out=$({ rc=0; sandbox check 2>&1 || rc=$?; printf '\n%s\n' "$rc"; } | tail -c 65536 | tr -cd '[:print:]\n')
+  rc=$(printf '%s\n' "$out" | tail -n 1)
+  out=$(printf '%s\n' "$out" | sed '$d')
   printf '%s\n' "$out"
   write "$etc/result" "$(printf '%s\n' "$out" | sed -n 's/^update: //p' | tail -n 1 | cut -c 1-500)"
   save_key_changes || fail "could not save the changes of the keys that the check found. Nothing changed."
@@ -638,24 +664,38 @@ restart_relay() {
   return 1
 }
 
-# relay_stays_up: true when the relay answers, and then keeps running.
+# relay_stays_up: true when the relay answers, and then keeps running. The owner can restart it in that time. Then
+# systemd did not count a restart of its own, and the new process gets the same check.
 relay_stays_up() {
-  i=0
-  while :; do
-    case $(relay_status) in "pending "*) break ;; esac
-    [ "$i" -lt "$answer_wait" ] || return 1
-    sleep 1
-    i=$((i + 1))
+  for _ in 1 2 3; do
+    i=0
+    while :; do
+      case $(relay_status) in "pending "*) break ;; esac
+      [ "$i" -lt "$answer_wait" ] || return 1
+      sleep 1
+      i=$((i + 1))
+    done
+    pid=$(systemctl show -p MainPID --value agent-sign) || return 1
+    restarts=$(systemctl show -p NRestarts --value agent-sign) || return 1
+    sleep "$settle"
+    systemctl is-active --quiet agent-sign || return 1
+    [ "$(systemctl show -p MainPID --value agent-sign)" != "$pid" ] || return 0
+    [ -n "$restarts" ] && [ "$(systemctl show -p NRestarts --value agent-sign)" = "$restarts" ] || return 1
+    log "the relay was restarted by hand in the check. Check it again."
   done
-  pid=$(systemctl show -p MainPID --value agent-sign) || return 1
-  sleep "$settle"
-  systemctl is-active --quiet agent-sign && [ "$(systemctl show -p MainPID --value agent-sign)" = "$pid" ]
+  return 1
 }
 
 backup_name() { echo "$1" | tr / _; }
 
 # While $etc/installing exists, $backup holds the last good files and the installed files can be a
 # mix. The file holds "<commit> <1 when the relay was wanted>".
+
+# mark_install <text>: writes $etc/installing. It must be on the disk before the first swap. This writes one small file.
+mark_install() {
+  write "$etc/installing" "$1"
+  sync "$etc/installing" "$etc" 2>/dev/null || sync
+}
 
 # back_up: keeps the installed files in $backup.
 back_up() {
@@ -865,9 +905,7 @@ cmd_install() {
   log "install $commit"
   publish installing "$commit"
   rm -f "$etc/waits-since"
-  write "$etc/installing" "$commit $wanted"
-  # The marker must be on the disk before the first swap. This writes one small file.
-  sync "$etc/installing" "$etc" 2>/dev/null || sync
+  mark_install "$commit $wanted"
   if ! files | while read -r _ dst _; do mv -f "$dst.update-new" "$dst" || exit 1; done; then
     clean_new
     # The relay still runs from the old files.
@@ -1102,7 +1140,7 @@ cmd_rollback() {
   # A newer commit that failed stays skipped too.
   skip "${failed:+$failed
 }$base"
-  write "$etc/installing" "$base $wanted"
+  mark_install "$base $wanted"
   rc=0
   restore "$wanted" || rc=1
   write "$etc/last-check" "$(date +%s) ok skip $base: you rolled it back"

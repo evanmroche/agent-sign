@@ -111,7 +111,7 @@ arm_autolock() {
 }
 
 dir=$(mktemp -d "${XDG_RUNTIME_DIR:-/tmp}/agent-sign-unlock.XXXXXX")
-trap 'rm -rf "$dir"' EXIT INT TERM
+trap 'rm -rf "$dir"' EXIT HUP INT TERM
 ssh-keygen -q -t ed25519 -N '' -C agent-sign-unlock -f "$dir/key"
 case "$CA_KEY" in
   *,*) echo "Approve on any device that got the request. The first approval wins." ;;

@@ -121,9 +121,12 @@ The cap ends the SSH connection. A command that runs without a terminal can go o
    `getconf`, and GNU `date`. If your sshd unit is `sshd.service`, set `SSHD_UNIT`.
 
 The cap exits 1, and its unit shows as failed, when `ss` or `journalctl` fails, when `RELAY_NAME`
-is set and `ca.fp` has no fingerprint, or when it finds no login line for a connection. It still applies `MAX_AGE` and `HARD_MAX`, and the timer runs
+is set and `ca.fp` has no fingerprint, when `LOGIN_FP_FILE` is set and its first line is not one fingerprint, or when it finds
+no login line for a connection. It still applies `MAX_AGE` and `HARD_MAX`, and the timer runs
 it again after a minute. `no Accepted line found` in its output means that only `MAX_AGE` applies to
-that connection. Then check `SSHD_UNIT`, sshd's `LogLevel` (`INFO` or higher), and the journal.
+that connection. Then check `SSHD_UNIT`, sshd's `LogLevel` (`INFO` or higher), and the journal. It also exits 1 when sshd
+logs MD5 fingerprints. The cap cannot compare those, so remove `FingerprintHash md5` from the config of sshd. A wrong number in
+`MAX_AGE`, `HARD_MAX`, or `LOGIN_MAX` also gives exit 1. The cap then uses the default of that setting.
 
 With `NTFY_URL` set, the cap sends one message for each run that ends connections, and one for each
 connection with no login line.

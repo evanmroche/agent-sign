@@ -114,6 +114,13 @@ grep ': Accepted ' "$T/sshd.log" | tail -n 1 |
 has "the other line names another process" "$(cat "$T/old.log")" "^[0-9.]+ host sshd\[999999999\]: Accepted .* port $port_w ssh2: .* until=$((now - 30)) "
 has "a line of another process does not count" "$(cap --dry-run)" "^keep: 127\.0\.0\.1:$port_w .* until $(date -d "@$until_w" +%H:%M)$"
 rm "$T/old.log"
+# sshd with "FingerprintHash md5". The cap cannot compare the CA, and says so.
+cp "$T/sshd.log" "$T/sha256.log"
+sed -i '/: Accepted /s/SHA256:[A-Za-z0-9+/]*/MD5:0a:1b:2c/g' "$T/sshd.log"
+out=$(cap --dry-run); rc=$?
+eq "MD5 fingerprints: exit status" "$rc" 1
+has "MD5 fingerprints: says what to set" "$out" "^keep: 127\.0\.0\.1:$port_w .*FingerprintHash sha256"
+cat "$T/sha256.log" >"$T/sshd.log"
 # journald can file the line under the login session, not under the unit of sshd.
 for comm in sshd sshd-session; do
   fields 0 $comm session-7.scope user-1000.slice
@@ -152,6 +159,19 @@ has "kept at first" "$(CONF=$T/cap6.conf cap)" "^keep: 127\.0\.0\.1:$port_a "
 sleep 9
 has "ended after MAX_AGE" "$(CONF=$T/cap6.conf cap)" "^ending: 127\.0\.0\.1:$port_a .*cap 0h00m"
 closed "it is gone" "$pid_a"
+
+echo "== a wrong number in the config"
+newkey numbers; cert "$T/numbers" 2 reqNumbers
+connect n "$T/numbers"
+{ cat "$T/cap.conf"; printf '%s\n' 'MAX_AGE=3600 # one hour' HARD_MAX=8h LOGIN_MAX=; } >"$T/cap10.conf"
+sleep 3
+out=$(CONF=$T/cap10.conf cap); rc=$?
+eq "exit status" "$rc" 1
+has "names MAX_AGE, and the value that counts" "$out" "MAX_AGE must be a number of seconds, not '3600 # one hour'. The cap uses 14700"
+has "names HARD_MAX" "$out" "HARD_MAX must be a number of seconds, not '8h'. The cap uses 29100"
+hasnt "an empty value is the default" "$out" "LOGIN_MAX must"
+has "still ends the connection" "$out" "^ending: 127\.0\.0\.1:$port_n .*certificate window ended"
+closed "it is gone" "$pid_n"
 
 echo "== a certificate of the pinned CA with another key ID"
 newkey odd
@@ -211,6 +231,17 @@ sed "s|^CA_FP_FILE=.*|CA_FP_FILE=$T/none|" "$T/cap.conf" >"$T/cap3.conf"
 out=$(CONF=$T/cap3.conf cap); rc=$?
 eq "no CA fingerprint: exit status" "$rc" 1
 has "no CA fingerprint: says so" "$out" "has no CA fingerprint"
+# The file of the per-login key: none, the whole line of ssh-keygen -lf, one with a comment, and a good one.
+{ cat "$T/cap.conf"; echo "LOGIN_FP_FILE=$T/login.fp"; } >"$T/cap9.conf"
+for f in missing whole comment; do
+  [ "$f" = missing ] || ssh-keygen -lf "$T/hostkey.pub" >"$T/login.fp"
+  [ "$f" != comment ] || ssh-keygen -lf "$T/hostkey.pub" | awk '{print $2 " agent key"}' >"$T/login.fp"
+  out=$(CONF=$T/cap9.conf cap); rc=$?
+  eq "per-login key, file $f: exit status" "$rc" 1
+  has "per-login key, file $f: says so" "$out" "LOGIN_FP_FILE is set, but the first line of $T/login.fp is not one fingerprint"
+done
+ssh-keygen -lf "$T/hostkey.pub" | awk '{print $2}' >"$T/login.fp"
+CONF=$T/cap9.conf cap >/dev/null; eq "per-login key, a good file: exit status" "$?" 0
 touch "$T/no-log"
 export RUNTIME_DIRECTORY=$T/run
 : >"$T/ntfy.log"

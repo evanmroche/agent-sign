@@ -148,7 +148,8 @@ Do the parts in this order. Steps 1 to 7 bring you to the first approved request
    sudo agent-sign health
    ```
 
-   The last command prints `ok`.
+   The last command prints `ok`. When it says `command not found`, as on RHEL, AlmaLinux, and Rocky Linux, `sudo` does
+   not look in `/usr/local`. Use `sudo /usr/local/bin/agent-sign` and `sudo /usr/local/sbin/agent-sign-update`.
 
    Keep only one build in `relay/dist`. Else the `cd` line fails. Delete the older folder first.
 
@@ -513,6 +514,8 @@ install with a cable.
 
 - With automatic updates on, the next check can install the newest release again after a manual
   rollback. Run `sudo agent-sign-update disable` first.
+- Automatic updates never install a version that is lower than the installed one. The check then fails, and names both
+  versions. So a mirror that is behind cannot undo an install by hand.
 - On the Mac, a way back to 1.1.0 or earlier runs the old script, which pins the old keys. After it, delete the line of each
   key that a later release removed from `~/.config/agent-sign/desk/allowed_signers`. Delete the file `allowed_signers.release`
   there too. Else a newer version takes the keys that it added for keys that you deleted.
@@ -1180,8 +1183,8 @@ reload sshd.
 **Mac relay.** Keep this order. Else `SSH_AUTH_SOCK` and git still point at a relay that is gone:
 
 ```sh
-agent-sign-mac off
-agent-sign-git-setup --undo
+~/.local/bin/agent-sign-mac off
+~/.local/bin/agent-sign-git-setup --undo
 launchctl bootout gui/$(id -u)/agent-sign.relay && rm ~/Library/LaunchAgents/agent-sign.relay.plist
 rm -f ~/.local/bin/agent-sign ~/.local/bin/agent-sign-git ~/.local/bin/agent-sign-git-setup ~/.local/bin/agent-sign-mac
 ```

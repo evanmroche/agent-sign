@@ -153,8 +153,8 @@ config=/etc/agent-sign/config.json
 private_config() { eq "$(in_c "stat -c '%U:%G %a' $config")" "agent-sign:agent-sign 600" "$1"; }
 # drop_in <file in $tmp> <unit>: adds a drop-in to a unit.
 drop_in() { in_c "install -D -m 644 /t/$1 /etc/systemd/system/$2.d/$1 && systemctl daemon-reload"; }
-# The updater waits 30 s for an answer of a new relay, and then 10 s more. The scenarios "crash", "stopped", and
-# "killed" use these real times. The others can call this.
+# The updater waits 30 s for an answer of a new relay, and then 10 s more. The scenarios "crash", "stopped", "restarted",
+# and "killed" use these real times. The others can call this.
 short_waits() { drop_in short.conf agent-sign-update.service; }
 
 # --- install.sh
@@ -246,6 +246,21 @@ stopped() {
   status_has "you stopped the relay"
   in_c 'systemctl start agent-sign'
   echo "ok: relay stopped in the check"
+}
+
+# The owner restarts the relay while the updater checks the new one.
+restarted() {
+  M=$(commit "Agent Sign release: good, and restarted by the owner")
+  wait_for_swap
+  in_c 'systemctl restart agent-sign'
+  for _ in $(seq 60); do
+    [ "$(in_c 'systemctl show -p ActiveState --value agent-sign-update')" = activating ] || break
+    sleep 1
+  done
+  eq "$(installed)" "$M" "installed after a restart"; eq "$(answers)" "pending 0" "relay after a restart"
+  status_has "ok: installed $M"
+  in_c 'journalctl --no-pager -o cat -u agent-sign-update | grep -q "restarted by hand in the check"' || fail "the restart came too late for this test"
+  echo "ok: relay restarted in the check"
 }
 
 # "disable" stops an update that runs, in the build and after the swap.
@@ -495,6 +510,22 @@ full_disk() {
   in_c 'umount -l /var/lib/private'
 }
 
+# The server of the repo sends a large file. The kernel stops the fetch at the limit.
+large_file() {
+  short_waits
+  printf '[Service]\nEnvironment=AGENT_SIGN_UPDATE_MAX_FILE=2M\n' > "$tmp/limit.conf"
+  drop_in limit.conf agent-sign-update.service
+  head -c 4000000 /dev/urandom > "$w/large"
+  N=$(commit "Agent Sign release: with a large file")
+  if in_c 'systemctl start agent-sign-update' 2>/dev/null; then fail "a fetch over the limit passed"; fi
+  status_has "cannot fetch main"
+  eq "$(installed)" "$A" installed; eq "$(answers)" "pending 0" relay
+  in_c 'rm /etc/systemd/system/agent-sign-update.service.d/limit.conf && systemctl daemon-reload'
+  in_c 'agent-sign-update now' >/dev/null || fail "the fetch with the real limit"
+  eq "$(installed)" "$N" "installed with the real limit"
+  echo "ok: a large file in the repo"
+}
+
 # At the end of each scenario: whatever happened before, nothing stays.
 uninstall() {
   in_c 'agent-sign-update disable' >/dev/null; json_has '"mode":"off"'
@@ -525,7 +556,7 @@ scenario() {
   "${docker[@]}" rm -f "$name" >/dev/null
   echo "PASS in $SECONDS s"
 }
-scenarios=${*:-releases crash stopped disabled killed power_loss repair sandbox_key requests many_requests request_in_check full_disk}
+scenarios=${*:-releases crash stopped restarted disabled killed power_loss repair sandbox_key requests many_requests request_in_check full_disk large_file}
 for s in $scenarios; do
   [ "$s" = releases ] || { mkdir "$tmp/$s"; cp -R "$tmp/releases/work" "$tmp/releases/repo.git" "$tmp/$s/"; }
 done

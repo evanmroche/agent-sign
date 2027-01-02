@@ -48,6 +48,7 @@ case "$1" in
         printf 'ActiveExitTimestampMonotonic=%s\nExecMainExitTimestampMonotonic=%s\n' "$(val left)" "$(val ended)" ;;
       *ActiveState*) val ActiveState ;;
       *MainPID*) val pid ;;
+      *NRestarts*) val restarts ;;
     esac ;;
   reset-failed) rm -f "$sd/limit" ;;
   restart)
@@ -122,12 +123,20 @@ printf '#!/bin/bash\n' > "$top/stubs/journalctl"
 # A slow disk: a request arrives while the updater writes to it.
 cat > "$top/stubs/sync" <<'STUB'
 #!/bin/bash
+# Which relay is installed when the marker of an install goes to the disk.
+case "$*" in */installing*) "$T/root/usr/local/bin/agent-sign" version >> "$T/marker-synced" ;; esac
 [ ! -e "$T/ctl/request-in-sync" ] || echo "pending 1" > "$T/ctl/status"
 STUB
 # The owner stops the relay while the updater waits.
 cat > "$top/stubs/sleep" <<'STUB'
 #!/bin/bash
 [ ! -e "$T/ctl/stop-in-sleep" ] || stop-relay
+# The process of the relay changes in the check: by a restart of the owner, or by one of systemd after a crash.
+if [ -s "$T/ctl/new-pids" ]; then
+  echo $(($(cat "$T/sd/pid") + 1)) > "$T/sd/pid"
+  [ "$(head -n 1 "$T/ctl/new-pids")" = owner ] || echo $(($(cat "$T/sd/restarts") + 1)) > "$T/sd/restarts"
+  sed -i 1d "$T/ctl/new-pids"
+fi
 exec /bin/sleep "$@"
 STUB
 cat > "$top/stubs/stop-relay" <<'STUB'
@@ -258,6 +267,38 @@ test_enable_keeps_the_source() {
   printf '#!/bin/bash\nexit 1\n' > "$T/stubs/git"; chmod 755 "$T/stubs/git"
   if PATH=$T/stubs:$PATH upd enable "$A" > "$T/out" 2>&1; then fail "enable with no git"; fi
   has "fetch main from https://github.com/"
+}
+
+# Git 3.0 makes new repos with SHA-256 and reftable, and does not use a bare repo that it finds by itself. Each new
+# default alone must not stop the updater.
+test_defaults_of_git_3() {
+  local n d
+  for d in GIT_DEFAULT_HASH=sha256 GIT_DEFAULT_REF_FORMAT=reftable \
+    "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit"; do
+    n=$(commit good "Agent Sign release: ${d%%=*}")
+    # shellcheck disable=SC2163,SC2086 # a list of names with values
+    (export $d; upd enable "$A" --repo "$T/repo.git" > "$T/out" 2>&1) || fail "enable with $d"
+    # shellcheck disable=SC2163,SC2086
+    rc=$(export $d; check; echo $rc)
+    eq "$rc" 0 "rc with $d"; eq "$(installed)" "$n" "installed with $d"
+  done
+}
+
+# The server of the repo sends much text. Only the end of it goes to the log, and the result stays right.
+test_much_text_of_the_remote() {
+  local n real; real=$(command -v git); n=$(commit good "Agent Sign release: two")
+  mkdir "$T/bin"
+  cat > "$T/bin/git" <<STUB
+#!/bin/bash
+case "\$*" in *" fetch "*) head -c 5000000 /dev/zero | tr '\\0' x >&2; echo >&2 ;; esac
+[ ! -e "$T/no-fetch" ] || case "\$*" in *" fetch "*) exit 1 ;; esac
+exec "$real" "\$@"
+STUB
+  chmod 755 "$T/bin/git"
+  touch "$T/no-fetch"; PATH=$T/bin:$PATH check; eq $rc 1 "rc of a failed fetch"
+  [ "$(wc -c < "$T/out")" -lt 100000 ] || fail "the log has $(wc -c < "$T/out") bytes"
+  status; has "failed: cannot fetch main"
+  rm "$T/no-fetch"; PATH=$T/bin:$PATH check; eq $rc 0 rc; eq "$(installed)" "$n" installed
 }
 
 # A dynamic user has no name without libnss-systemd. The message must not blame the key.
@@ -811,6 +852,28 @@ test_rollback_command() {
   n=$(commit good "Agent Sign release: three"); check; eq "$(installed)" "$n" installed
 }
 
+test_owner_restarts_the_relay_in_the_check() {
+  local n
+  echo 0 > "$T/sd/restarts"
+  echo owner > "$T/ctl/new-pids"
+  n=$(commit good "Agent Sign release: two"); check; eq $rc 0 rc; eq "$(installed)" "$n" installed
+  # A crash still counts, also after a restart of the owner.
+  printf 'owner\ncrash\n' > "$T/ctl/new-pids"
+  commit good "Agent Sign release: three" > /dev/null; check; eq $rc 1 "rc after a crash"; eq "$(installed)" "$n" "installed after a crash"
+  # A systemd that does not count: each new process is a crash, as before.
+  rm "$T/sd/restarts"; echo owner > "$T/ctl/new-pids"
+  commit good "Agent Sign release: four" > /dev/null; check; eq $rc 1 "rc with no count"; eq "$(installed)" "$n" "installed with no count"
+}
+
+# A power loss in the swap must find the marker on the disk.
+test_marker_is_on_the_disk_before_a_swap() {
+  local n; n=$(commit good "Agent Sign release: two"); check; eq "$(installed)" "$n" installed
+  grep -q "$A" "$T/marker-synced" || fail "the install did not sync the marker before the swap"
+  rm "$T/marker-synced"
+  upd rollback > "$T/out" 2>&1 || fail rollback
+  grep -qs "$n" "$T/marker-synced" || fail "the rollback did not sync the marker before the swap"
+}
+
 test_status_warns_about_old_checks() {
   echo $(($(date +%s) - 100000)) > "$R/etc/agent-sign/update/last-good"
   status; has "WARNING: no check was successful since"
@@ -820,6 +883,23 @@ test_status_warns_about_old_checks() {
 
 # manual <version>: replaces the relay by hand.
 manual() { fake-relay "$1" 0 > "$T/manual"; chmod 755 "$T/manual"; mv "$T/manual" "$R/usr/local/bin/agent-sign"; }
+
+# A mirror that is behind must not undo an install by hand.
+test_no_release_below_the_installed_one() {
+  local n v
+  n=$(commit good "Agent Sign release: 1.9.0 old mirror")
+  for v in 1.10 1.9.1 2 2.0.0; do
+    manual "$v+$(printf '%040d' 7)"
+    check; eq $rc 1 "rc with $v installed"; eq "$(installed)" "$(printf '%040d' 7)" "installed with $v"
+    has "refuse $n: its version 1.9.0 is lower than the installed version $v"
+  done
+  status; has "failed: refuse $n"; state on failed "$n" "is lower than"
+  # The same version, a lower one, and one that is no number.
+  for v in 1.9.0 1.9 1.8.9 dev; do
+    manual "$v+$(printf '%040d' 7)"
+    check; eq $rc 0 "rc with $v installed"; eq "$(installed)" "$n" "installed over $v"
+  done
+}
 
 test_manual_relay_is_kept_after_failures() {
   touch "$T/work/relay/crash"

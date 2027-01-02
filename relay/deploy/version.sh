@@ -6,6 +6,8 @@
 # It reads git in a checkout. "git archive" writes the commit and its subject in source-version, so an
 # extracted tree knows its version too. AGENT_SIGN_RELEASE and AGENT_SIGN_COMMIT set a value by hand.
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd -P)
 root=$(cd "$here/../.." && pwd -P)
 

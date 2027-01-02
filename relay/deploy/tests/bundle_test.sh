@@ -39,6 +39,25 @@ for target in linux/amd64 linux/arm64 darwin/arm64; do
     [ "$("$out/agent-sign" version)" = "agent-sign 1.4.0+$commit" ] || fail "agent-sign version"
   fi
 done
+# The build empties its folder, so it takes no folder of somebody else.
+# refuses <file>...: a folder with these files stays as it is.
+refuses() {
+  rm -rf "$tmp/mine"; mkdir "$tmp/mine"
+  for f; do echo mine > "$tmp/mine/$f"; done
+  if AGENT_SIGN_GO=$gov "$deploy/build.sh" "$tmp/mine" >/dev/null 2>"$tmp/err"; then fail "it took a folder with $*"; fi
+  grep -q "has other files" "$tmp/err" || fail "it does not say why: $(cat "$tmp/err")"
+  for f; do [ "$(cat "$tmp/mine/$f")" = mine ] || fail "it deleted $f"; done
+}
+refuses doc.txt
+refuses agent-sign mytool
+refuses SHA256SUMS mytool
+refuses SHA256SUMS .hidden
+# The folder of an installed relay on a Mac.
+refuses agent-sign agent-sign-git agent-sign-git-setup agent-sign-mac
+AGENT_SIGN_GO=$gov "$deploy/build.sh" "$out" >/dev/null || fail "a build over an older bundle"
+# A build that stopped.
+rm -rf "$tmp/mine"; mkdir "$tmp/mine"; : > "$tmp/mine/SHA256SUMS"; : > "$tmp/mine/agent-sign"
+AGENT_SIGN_GO=$gov "$deploy/build.sh" "$tmp/mine" >/dev/null || fail "a build over one that stopped"
 unset AGENT_SIGN_RELEASE AGENT_SIGN_COMMIT
 
 # version.sh: a checkout, a checkout with changes, an archive, and a copy in another repo.
@@ -60,6 +79,10 @@ eq() { [ "$1" = "$2" ] || fail "$3: got '$1', want '$2'"; }
 number() { AGENT_SIGN_RELEASE=$1 "$r/relay/deploy/version.sh" | sed -n 3p; }
 for v in 1 1.4 1.4.0; do eq "$(number $v)" $v "number of $v"; done
 for v in dev 1.4.0-rc1 1.4.0.1 1.; do eq "$(number $v)" 0.0.0 "number of $v"; done
+# The guides name the scripts with a relative path. With CDPATH, "cd" prints the folder too.
+eq "$(cd "$r" && CDPATH=. relay/deploy/version.sh | head -n 1)" 1.4.0 "the version with CDPATH"
+mkdir "$tmp/cdpath"
+(cd "$deploy/../.." && CDPATH=. AGENT_SIGN_ALLOW_DIRTY=1 AGENT_SIGN_GO=$gov relay/deploy/build.sh "$tmp/cdpath" >/dev/null) || fail "build.sh with CDPATH"
 ln -s "$r" "$tmp/link"
 is "a path with a link" "$tmp/link" "1.4.0 $(g rev-parse HEAD)"
 # A Mac takes both paths for the same folder.

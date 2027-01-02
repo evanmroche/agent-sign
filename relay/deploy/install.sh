@@ -2,7 +2,7 @@
 # Installs or updates the Agent Sign relay on a Linux server. Run as root, from the folder that build.sh made.
 #   install.sh <relay name> <phone URL> <allowed source IP> <user to allow>
 #   install.sh build-vm https://signer.example.com 10.0.0.2 agent
-#   install.sh --rollback             Put back the files from before the last install.sh run.
+#   install.sh --rollback             Put back the files from before the last install.sh run that changed them.
 #   install.sh --uninstall [--purge]  Remove the relay and the updater. Keep the config, the relay's
 #                                     key, and the pairing. --purge deletes them too. Files of
 #                                     other Agent Sign tools in /etc/agent-sign stay.
@@ -10,6 +10,8 @@
 # When the new relay does not answer, it puts back the old files.
 # It installs the updater too (agent-sign-update and its units), but does not turn it on.
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 usage() { sed -n 3,8p "$0" | sed 's/^# \{0,1\}//' >&2; exit 1; }
 die() { echo "$*" >&2; exit 1; }
 
@@ -65,6 +67,8 @@ port_user() {
     esac
     pid=$(echo "$who" | sed -n 's/[^=]*pid=\([0-9]*\).*/\1/p')
     [ -z "$pid" ] || [ "$pid" != "$own" ] || continue
+    # In a container with no CAP_SYS_PTRACE, ss names no process. A relay that runs holds the port itself.
+    if [ -z "$pid" ] && systemctl is-active --quiet agent-sign; then continue; fi
     prog=$(echo "$who" | sed -n 's/^users:(("\([^"]*\)".*/\1/p')
     unit=$(sed -n 's|.*/\([^/]*\.service\).*|\1|p' "/proc/$pid/cgroup" 2>/dev/null | head -n 1 || true)
     echo "${prog:-an unknown program} (pid ${pid:-unknown}${unit:+, unit $unit}), which listens on $at"
@@ -108,6 +112,14 @@ interrupted() {
   done
 }
 
+# same_files: true when the run changed none of the files that were installed before it.
+same_files() {
+  installed_files | while read -r f; do
+    b=$prev/$(echo "$f" | tr / _)
+    [ ! -e "$b" ] || cmp -s "$b" "$f" || exit 1
+  done
+}
+
 # put_back: installs the files in $prev again.
 put_back() {
   installed_files | while read -r f; do
@@ -139,7 +151,7 @@ rollback() {
   put_back || die "could not put back the files in $prev"
   start_relay || die "the earlier relay does not answer. Look at: journalctl -u agent-sign"
   forget_updates
-  rm -f "$prev.keep"
+  rm -rf "$prev.older" "$prev.keep"
   "$bin/agent-sign" version
   note_updates
 }
@@ -162,7 +174,7 @@ uninstall() {
   systemctl daemon-reload
   if [ "$1" = purge ]; then
     # Other Agent Sign tools can have their settings in this folder too: unlock.conf, session-cap.conf.
-    rm -rf "$etc/config.json" "$etc/apns.p8" "$R/var/lib/agent-sign"
+    rm -rf "$etc/config.json" "$etc/config.json.new" "$etc/apns.p8" "$R/var/lib/agent-sign"
     if id agent-sign >/dev/null 2>&1; then userdel agent-sign; fi
     if getent group agent-sign >/dev/null; then groupdel agent-sign; fi
     echo "Removed the relay, the updater, the config, the keys, and the pairing. Remove the relay in the app too."
@@ -250,16 +262,34 @@ had=0
 if [ -e "$bin/agent-sign" ]; then
   had=1
   if ! interrupted; then
+    # An earlier run can have stopped between its renames and the first new file. Then $prev.older is the way back.
+    if [ -e "$prev.older" ] && { [ ! -e "$prev.keep" ] || [ ! -e "$prev" ]; }; then
+      rm -rf "$prev"
+      mv "$prev.older" "$prev"
+    fi
     rm -rf "$prev.keep" "$prev.new"
     install -d -m 0755 "$lib" "$prev.new"
     installed_files | while read -r f; do
       if [ -e "$f" ]; then cp -p "$f" "$prev.new/$(echo "$f" | tr / _)" || exit 1; fi
     done
-    rm -rf "$prev"
+    # A run with the same build must not lose the way back to the release before it. So $prev.older stays until the end.
+    rm -rf "$prev.older"
+    if [ -e "$prev" ]; then mv "$prev" "$prev.older"; fi
     mv "$prev.new" "$prev"
   fi
   cat SHA256SUMS >> "$prev.keep"
 fi
+
+# keep_older: at the end of a run that changed no installed file, $prev is the release before it again.
+keep_older() {
+  if [ -d "$prev.older" ] && same_files; then
+    # $prev.keep first: with it and no $prev, the next run would save no copy.
+    rm -rf "$prev.keep"
+    rm -rf "$prev"
+    mv "$prev.older" "$prev"
+  fi
+  rm -rf "$prev.older"
+}
 
 # put_new: installs the files of the build.
 put_new() {
@@ -284,14 +314,18 @@ put_new() {
       install -d -m 0755 "$units/agent-sign.service.d" &&
       put 0644 agent-sign-apns.conf "$units/agent-sign.service.d/apns.conf" || return 1
     echo "APNs key: root-only, loaded as a credential. Set apns.key_file to /run/credentials/agent-sign.service/apns.p8"
+    v=$(systemctl --version 2>/dev/null | sed -n '1s/^systemd \([0-9]\{1,\}\).*/\1/p')
+    [ "${v:-247}" -ge 247 ] ||
+      echo "warning: this server has systemd $v, and only systemd 247 or later loads the APNs key. The relay cannot read it here." >&2
   fi
 }
 
 install -d -m 0755 "$etc"
 wrote=0
 if [ ! -e "$etc/config.json" ]; then
-  # The unit gives the file to the relay's user at each start.
-  (umask 077 && cat > "$etc/config.json") <<CFG
+  # The unit gives the file to the relay's user at each start. The rename comes last: the next run keeps each
+  # config.json, also an empty one from a full disk.
+  (umask 077 && cat > "$etc/config.json.new") <<CFG || { rm -f "$etc/config.json.new"; die "could not write $etc/config.json"; }
 {
   "name": "$name",
   "url": "$url",
@@ -302,6 +336,7 @@ if [ ! -e "$etc/config.json" ]; then
   "rate": {"max": 20, "window_seconds": 600}
 }
 CFG
+  mv -f "$etc/config.json.new" "$etc/config.json"
   wrote=1
   echo "wrote $etc/config.json"
 else
@@ -326,9 +361,11 @@ if ! put_new || ! start_relay; then
   fi
   put_back || die "could not put back the files in $prev"
   start_relay || die "Put back the earlier files, but that relay does not answer either."
+  keep_older
   rm -f "$prev.keep"
   die "Put back the earlier files. The earlier relay runs again."
 fi
+keep_older
 rm -f "$prev.keep"
 forget_updates
 if [ "$updater" = 1 ]; then
@@ -337,10 +374,11 @@ fi
 "$bin/agent-sign" version
 [ "$had" = 0 ] || echo "To go back to the earlier files: install.sh --rollback"
 note_updates
-echo "Next: on the Mac or phone, run 'sudo agent-sign pair' here and open the link in Agent Sign."
+# The full path: the secure_path of sudo can lack /usr/local/bin, as on RHEL.
+echo "Next: on the Mac or phone, run 'sudo $bin/agent-sign pair' here and open the link in Agent Sign."
 echo "Then, as $user: agent-sign-git-setup   (sets git to sign through your devices when asked)"
 if [ "$updater" = 0 ]; then
   echo "This folder has no updater (agent-sign-update): this server gets no automatic updates from it."
 elif [ ! -e "$etc/update/source" ]; then
-  echo "Automatic updates: agent-sign-update enable <commit>   (a full commit ID of main that you trust)"
+  echo "Automatic updates: sudo $sbin/agent-sign-update enable <commit>   (a full commit ID of main that you trust)"
 fi

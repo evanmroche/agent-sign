@@ -105,6 +105,8 @@ Then install:
    sudo ./install.sh build-vm https://signer.example.com 10.0.0.2 agent
    ```
 
+   On RHEL, AlmaLinux, and Rocky Linux, `sudo` does not look in `/usr/local`. Use the full paths in each command:
+   `sudo /usr/local/bin/agent-sign` and `sudo /usr/local/sbin/agent-sign-update`.
 3. Check it: `sudo agent-sign health` prints `ok`. Then check the way through the proxy:
    `curl -s https://signer.example.com/v1/requests` must answer `{"error":"unauthorized","protocol":1}`.
 4. Turn on push. See "Push" below. You can also do this later.
@@ -125,7 +127,7 @@ the new relay does not answer, it puts the old files back.
 
 | Command | What it does |
 |---------|--------------|
-| `sudo ./install.sh --rollback` | Puts back the files from before the last `install.sh` run |
+| `sudo ./install.sh --rollback` | Puts back the files from before the last `install.sh` run that changed them |
 | `sudo ./install.sh --uninstall` | Removes the relay and the updater. Keeps the config, `relay.key`, and the pairing. |
 | `sudo ./install.sh --uninstall --purge` | Deletes those too, and the user `agent-sign`. Keeps the files of other tools in `/etc/agent-sign`. |
 
@@ -162,7 +164,7 @@ it on. A relay uses only one of them, and never changes from one to the other by
 - **The push service of the app's publisher**, for the app from the App Store. Banners need version 1.1 of the app or
   later. With version 1.0, keep the app open. See "Push through the push service".
 
-For your own key:
+For your own key, the server needs systemd 247 or later. An older one, as on Ubuntu 20.04 and RHEL 8, does not load the key.
 
 1. In your Apple Developer account, make an APNs key (Certificates, Identifiers & Profiles, Keys).
    Apple lets you download the `.p8` file once. The key must cover the environment of your app:
@@ -389,7 +391,8 @@ relay, an update swaps the files and does not start it.
 
 | Failure | What happens next |
 |---------|-------------------|
-| The fetch, or the download of Go or a module | The next check tries again |
+| The fetch, or the download of Go or a module | The next check tries again. The fetch also fails when one file of the repo on the disk would be over 1 GiB. |
+| The release has a lower version than the installed relay | No update until the branch has a newer release. To go back, install the older version by hand. |
 | The build | 3 tries, then one each day |
 | The install, when systemd failed or the relay was down before | 3 tries, then one each day |
 | The new relay did not stay up, and the old one worked | The commit is skipped until a newer release |
@@ -520,7 +523,7 @@ Linux only:
 | `/run/agent-sign-update/status.json` | The state of the updater, for the relay |
 | `/etc/agent-sign/update/` | The updater's source, installed commit, pinned `allowed_signers`, and the results of its checks |
 | `/usr/local/lib/agent-sign/previous/` | The relay before the last good automatic update |
-| `/usr/local/lib/agent-sign/previous-manual/` | The files before the last `install.sh` run |
+| `/usr/local/lib/agent-sign/previous-manual/` | The files before the last `install.sh` run that changed them |
 
 For time-limited SSH access with certificates, see [../contrib/](../contrib/README.md): an unlock
 helper for this machine and a session cap for the SSH server.

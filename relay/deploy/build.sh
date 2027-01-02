@@ -9,7 +9,10 @@
 #   AGENT_SIGN_GO        the Go toolchain that builds it (default: go1.26.12, fetched if missing)
 #   AGENT_SIGN_RELEASE, AGENT_SIGN_COMMIT   the version, in place of the one from version.sh
 # It refuses a tree with changes unless AGENT_SIGN_ALLOW_DIRTY=1, so every bundle names one commit.
+# It empties an out dir that holds only an older bundle, and refuses one with any other file.
 set -eu
+# With CDPATH, "cd" can print the folder, or go to another one.
+unset CDPATH
 here=$(cd "$(dirname "$0")" && pwd)
 relay=$(cd "$here/.." && pwd)
 GOOS=${GOOS:-linux}
@@ -30,8 +33,20 @@ EOF
   { echo "the tree has changes, or its commit is not known: commit first, or set AGENT_SIGN_ALLOW_DIRTY=1" >&2; exit 1; }
 
 out=${1:-$relay/dist/agent-sign-$release-$(printf '%.7s' "$commit")-$GOOS-$GOARCH}
+# only_bundle: true when $out has SHA256SUMS, and no name that no bundle has. A folder of installed programs has no SHA256SUMS.
+only_bundle() {
+  [ -f "$out/SHA256SUMS" ] || return 1
+  # shellcheck disable=SC2010 # a strange name must count too
+  ! ls -A "$out" | grep -qvxE 'SHA256SUMS|VERSION|install\.sh|agent-sign(-git|-git-setup|-mac|-update)?|agent-sign(-update|-update-recover|-update-request)?\.service|agent-sign-update\.timer|agent-sign-update-request\.path|agent-sign-apns\.conf|agent-sign\.relay\.plist'
+}
+if [ -e "$out" ] && [ -n "$(ls -A "$out")" ] && ! only_bundle; then
+  echo "$out has other files, and a build deletes the whole folder. Name a new or an empty folder" >&2
+  exit 1
+fi
 rm -rf "$out"
 mkdir -p "$out"
+# A build that stops leaves this, so the next build can use the folder again. No install.sh takes an empty list.
+: >"$out/SHA256SUMS"
 out=$(cd "$out" && pwd)
 cd "$relay"
 for c in agent-sign agent-sign-git; do

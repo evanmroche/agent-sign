@@ -16,6 +16,7 @@ cat > "$top/stubs/systemctl" <<'STUB'
 echo "$*" >> "$T/log"
 unit=${!#}
 case "$1" in
+  --version) echo "systemd $(cat "$T/systemd" 2>/dev/null || echo 257) (test)"; echo "+PAM" ;;
   is-active) [ "$(cat "$T/active")" = active ] ;;
   is-enabled) [ -e "$T/timer" ] ;;
   show) case "$*" in *MainPID*) cat "$T/pid" ;; *) echo inactive ;; esac ;;
@@ -83,7 +84,9 @@ test_first_install() {
   done
   grep -q '"timeout_seconds": 60' "$R/etc/agent-sign/config.json" || fail config
   [ "$(stat -c %a "$R/etc/agent-sign/config.json")" = 600 ] || fail "other users can read the config"
-  has "agent-sign-update enable <commit>"
+  # sudo does not find them without the path on RHEL.
+  has "run 'sudo $R/usr/local/bin/agent-sign pair'"
+  has "sudo $R/usr/local/sbin/agent-sign-update enable <commit>"
   if grep -Eq "^enable .*(timer|path)" "$T/log"; then fail "it turned the updates on"; fi
   grep -q "^enable .*agent-sign-update-recover.service" "$T/log" || fail "it did not enable the unit for the boot"
 }
@@ -96,6 +99,13 @@ test_port_in_use() {
   on "*:7443" agent-sign 4711
   run v2 || fail "a second run over our own relay"
   grep -qx "ss -Hltnp sport = :7443" "$T/log" || fail "it did not look at the port"
+  # ss cannot name the process. Our relay runs, so it is the one. With no relay, it is another program.
+  echo "LISTEN 0 4096 *:7443 *:*" > "$T/ss"
+  run v2 || fail "a second run with no name of the process"
+  echo inactive > "$T/active"
+  if run v2; then fail "it took the port of an unknown program"; fi
+  has "an unknown program (pid unknown)"
+  echo active > "$T/active"
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1
   : > "$T/log"
   on "0.0.0.0:7443" old-relay 4712
@@ -135,6 +145,18 @@ test_first_run_with_wrong_arguments() {
   has '"name":"other"'; has '"fd00::3"'; has "no effect"
   if grep -q '"url":' "$T/out"; then fail "it names an argument that is in the config"; fi
 }
+# A full disk while it writes the first config. The next run must not keep a part of it.
+test_first_run_with_a_full_disk() {
+  local c=$R/etc/agent-sign/config.json
+  rm "$c"; mkdir "$T/stubs"
+  printf '#!/bin/bash\n[ $# != 0 ] || { echo "cat: write error: No space left on device" >&2; exit 1; }\nexec /bin/cat "$@"\n' > "$T/stubs/cat"
+  chmod 755 "$T/stubs/cat"
+  if PATH=$T/stubs:$PATH run v1; then fail "it went on with no config"; fi
+  has "No space left on device"
+  [ -z "$(ls "$R/etc/agent-sign")" ] || fail "a part of the config stays: $(ls "$R/etc/agent-sign")"
+  run v1 || fail "the next run"
+  grep -q '"name": "vm"' "$c" || fail "the next run has no config"
+}
 test_first_run_with_a_bad_relay() {
   "$T/v1/install.sh" --uninstall --purge > "$T/out" 2>&1 || fail purge
   bundle v2 1
@@ -160,6 +182,33 @@ test_upgrade_and_rollback() {
   has "agent-sign-update disable"
   sed -i 's/^  serve) .*/  serve) exit 1 ;;/' "$R/usr/local/lib/agent-sign/previous-manual/"*_agent-sign
   if "$T/v2/install.sh" --rollback > "$T/out" 2>&1; then fail "an earlier relay that crashes passed"; fi
+}
+# The README asks for the same command again after apns.p8. A failed upgrade changes nothing either.
+test_same_build_again_keeps_the_way_back() {
+  bundle v2 0; bundle v3 1; run v2 || fail "the upgrade"
+  echo key > "$R/etc/agent-sign/apns.p8"
+  run v2 || fail "the same build again"
+  if run v3; then fail "a relay that does not answer passed"; fi
+  [ "$(version)" = v2 ] || fail "version after a failed upgrade"
+  # A kill between the two renames.
+  mv "$R/usr/local/lib/agent-sign/previous-manual" "$R/usr/local/lib/agent-sign/previous-manual.older"
+  run v2 || fail "the same build after a kill"
+  # A kill right after them: the copy of v2 is there, and no list of its files.
+  local p=$R/usr/local/lib/agent-sign/previous-manual
+  mv "$p" "$p.older"; cp -R "$p.older" "$p"
+  cp "$R/usr/local/bin/agent-sign" "$p/$(echo "$R/usr/local/bin/agent-sign" | tr / _)"
+  run v2 || fail "the same build after a later kill"
+  # A kill at the end of the run, when it removes the copy of v2.
+  mkdir "$T/stubs"
+  printf '#!/bin/bash\n/bin/rm "$@"\nif [ "${!#}" = "%s" ] && [ -e "%s.older" ]; then kill -9 $PPID; fi\n' "$p" "$p" > "$T/stubs/rm"; chmod 755 "$T/stubs/rm"
+  if PATH=$T/stubs:$PATH run v2; then fail "the kill did not come"; fi
+  if [ -e "$p" ] || [ ! -e "$p.older" ]; then fail "the kill came at another moment"; fi
+  if run v3; then fail "a relay that does not answer passed after a kill"; fi
+  [ "$(version)" = v2 ] || fail "version after a kill and a failed upgrade: $(version)"
+  run v2 || fail "the same build after a kill and a failed upgrade"
+  [ "$(cd "$R/usr/local/lib/agent-sign" && echo *)" = previous-manual ] || fail "files stay: $(ls "$R/usr/local/lib/agent-sign")"
+  "$T/v2/install.sh" --rollback > "$T/out" 2>&1 || fail rollback
+  [ "$(version)" = v1 ] || fail "it went back to $(version)"
 }
 test_bad_relay_goes_back() {
   bundle v2 1
@@ -252,6 +301,9 @@ test_apns() {
   bundle v2 0; run v2 || fail install
   [ "$(stat -c %a "$R/etc/agent-sign/apns.p8")" = 600 ] || fail "the mode of the key"
   [ -e "$R/etc/systemd/system/agent-sign.service.d/apns.conf" ] || fail "no drop-in"
+  if grep -q warning "$T/out"; then fail "a warning with a new systemd"; fi
+  echo 245 > "$T/systemd"; run v2 || fail "install with an old systemd"
+  has "this server has systemd 245"
 }
 test_uninstall() {
   mkdir -p "$R/var/lib/agent-sign" "$R/var/lib/private/agent-sign-update" "$R/etc/agent-sign/update" "$R/run/agent-sign-update"

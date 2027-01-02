@@ -178,9 +178,17 @@ esac >"\$out"
 J
 install_relay() { "${SH:-sh}" "$here/install.sh" "$@" https://mac.example.ts.net:8443 2>&1; }
 (AGENT_SIGN_NAME=My_Mac; export AGENT_SIGN_NAME; install_relay) >/dev/null; eq "a name that the phone refuses: exit status" "$?" 2
+with_url() { "${SH:-sh}" "$here/install.sh" "$1" 2>&1; }
+for u in http://x.example https:// https://x.example/a 'https://x.example:8443/a"b' https://u@x.example https://x.example:port; do
+  out=$(with_url "$u"); eq "the URL $u: exit status" "$?" 2
+  has "the URL $u: says why" "$out" "the phone URL must"
+done
+eq "a wrong URL writes no config" "$(ls "$cfg" 2>/dev/null)" ""
 echo v1 >"$T/version"
 out=$(install_relay); eq "the relay does not start: exit status" "$?" 1
 has "says so" "$out" "does not start"
+eq "launchd does not start it again and again" "$(find "$T/jobs" "$HOME/Library/LaunchAgents" -type f)" ""
+eq "the config of the failed run is gone" "$(ls "$cfg")" agent.env
 hasnt "prints no next steps" "$out" "Next steps"
 : >"$T/runs-v1"
 out=$(install_relay); eq "the relay starts: exit status" "$?" 0
@@ -202,7 +210,54 @@ eq "the new binary" "$("$bin/agent-sign" version)" v2
 has "an empty agent.env is written again" "$(cat "$cfg/agent.env")" "SSH_AUTH_SOCK="
 echo "# mine" >"$cfg/agent.env"
 has "another agent.env gets a warning" "$(install_relay)" "does not set SSH_AUTH_SOCK"
+hasnt "the same URL: no note" "$(install_relay)" "no effect"
+has "another URL has no effect, and it says so" "$(with_url https://other.example)" '"url":"https://other.example", so that value has no effect'
+has "the same for a name" "$(AGENT_SIGN_NAME=other; export AGENT_SIGN_NAME; install_relay)" '"name":"other", so that value has no effect'
 eq "and stays" "$(cat "$cfg/agent.env")" "# mine"
+
+echo "== another port and another folder"
+cp "$cfg/config.json" "$T/config.7443"
+sed 's/7443/7555/g' "$T/config.7443" >"$cfg/config.json"
+has "the next steps have the port of the config" "$(install_relay)" "http://127.0.0.1:7555"
+cp "$T/config.7443" "$cfg/config.json"
+(AGENT_SIGN_BIN=$T/mybin; export AGENT_SIGN_BIN; install_relay) >/dev/null
+has "a run with no AGENT_SIGN_BIN uses the folder of the installed relay" "$(install_relay)" "Pair: $T/mybin/agent-sign pair"
+(AGENT_SIGN_BIN=$bin; export AGENT_SIGN_BIN; install_relay) >/dev/null
+
+# A failed move to another folder must not turn off the relay that runs.
+job() { ls "$T/jobs"; grep -c "<string>$bin/agent-sign</string>" "$HOME/Library/LaunchAgents/agent-sign.relay.plist"; }
+mkdir "$T/locked"; chmod 0555 "$T/locked"; : >"$T/calls"
+out=$(AGENT_SIGN_BIN=$T/locked; export AGENT_SIGN_BIN; install_relay); eq "a folder with no write access: exit status" "$?" 1
+has "says so" "$out" "No installed file changed"
+eq "the old relay is still the one" "$(job)" "agent-sign.relay
+1"
+eq "nobody stopped it" "$(grep -c bootout "$T/calls")" 0
+rm -f "$T/runs-v9"; echo v9 >"$T/version"
+out=$(AGENT_SIGN_BIN=$T/newbin; export AGENT_SIGN_BIN; install_relay); eq "a bad relay in another folder: exit status" "$?" 1
+has "says that the old one runs" "$out" "The old relay in $bin runs again"
+eq "the old relay is the one again" "$(job)" "agent-sign.relay
+1"
+eq "no file is left" "$(find "$state" -name "*.old")" ""
+# Once more: the folder has the bad relay now, and this one cannot even run.
+printf 'not a program' >"$T/newbin/agent-sign"; chmod 0755 "$T/newbin/agent-sign"
+out=$(AGENT_SIGN_BIN=$T/newbin; export AGENT_SIGN_BIN; install_relay); eq "the same move again: exit status" "$?" 1
+hasnt "the old one runs, and it says so" "$out" "does not start either"
+eq "the old relay is still the one after it" "$(job)" "agent-sign.relay
+1"
+# The disk is full when it saves the old plist.
+stub cp <<J
+#!/bin/sh
+case "\$*" in *.plist.old) : >"$state/agent-sign.relay.plist.old"; echo "cp: No space left on device" >&2; exit 1 ;; esac
+exec /bin/cp "\$@"
+J
+: >"$T/calls"
+out=$(AGENT_SIGN_BIN=$T/thirdbin; export AGENT_SIGN_BIN; install_relay); eq "a full disk in a move: exit status" "$?" 1
+rm "$T/stub/cp"
+eq "a full disk in a move: the old relay is the one" "$(job)" "agent-sign.relay
+1"
+eq "a full disk in a move: nobody stopped it" "$(grep -c bootout "$T/calls")" 0
+eq "a full disk in a move: no file is left" "$(find "$state" -name "*.old")" ""
+echo v2 >"$T/version"
 
 echo "== the update for the desk"
 cp "$cfg/config.json" "$T/config.before"
@@ -257,7 +312,7 @@ hasnt "with no restart" "$(cat "$T/calls")" boot
 eq "no part of a file is left" "$(find "$bin" "$HOME/Library/LaunchAgents" "$state" -name '*.new' -o -name installing)" ""
 echo x >>"$T/v4/agent-sign-git"
 want 5 "not complete" "a build with a bad checksum" "$T/v4"
-build "$T/v4" v4; sed -i.bak '/agent-sign-mac/d' "$T/v4/SHA256SUMS"
+build "$T/v4" v4; sed -i.bak '/agent-sign-mac/d' "$T/v4/SHA256SUMS"; rm "$T/v4/SHA256SUMS.bak"
 want 5 "not complete" "a build with a file that is not listed" "$T/v4"
 eq "the relay stays" "$("$bin/agent-sign" version)" v3
 # A kill in the middle of an update: the new wrapper is there, and the job is not loaded.
