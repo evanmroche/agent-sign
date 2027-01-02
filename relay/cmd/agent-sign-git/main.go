@@ -81,14 +81,14 @@ func main() {
 
 // preference returns $AGENT_SIGN_PREFER, else git's agent-sign.prefer, else "".
 func preference() string {
-	if v := strings.TrimSpace(os.Getenv("AGENT_SIGN_PREFER")); v != "" {
+	if v := agentclient.NameList(os.Getenv("AGENT_SIGN_PREFER")); v != "" {
 		return v
 	}
 	out, err := gitConfig("--get", "agent-sign.prefer")
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(out)
+	return agentclient.NameList(out)
 }
 
 // gitConfig runs "git config" with args in the current folder and returns its output.
@@ -104,12 +104,18 @@ func gitConfig(args ...string) (string, error) {
 	return string(out), err
 }
 
+// gitPath returns the git that started this program: git puts its own folder first in PATH. Another one can be too old
+// to read the repo. LookPath gives an error for a git in the current folder, so that one never runs.
 func gitPath() (string, error) {
-	const git = "/usr/bin/git"
-	if _, err := os.Stat(git); err == nil {
+	git, err := exec.LookPath("git")
+	if err == nil {
 		return git, nil
 	}
-	return exec.LookPath("git")
+	const usual = "/usr/bin/git"
+	if _, statErr := os.Stat(usual); statErr == nil {
+		return usual, nil
+	}
+	return "", err
 }
 
 // remote returns the URL of the repo's remote "origin", or of its only remote, without

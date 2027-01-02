@@ -284,6 +284,72 @@ func TestNoKeyOfThePreferenceKeepsKey(t *testing.T) {
 	}
 }
 
+// The relay skips a name with a space, and then its device gets no request.
+func TestSpacesInThePreference(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "gitconfig")
+	if err := os.WriteFile(cfg, []byte("[agent-sign]\n\tprefer = yk-git, mac-git ,git\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, env := range map[string][]string{
+		"environment": append([]string{"AGENT_SIGN_PREFER= yk-git, mac-git ,git"}, noGitConfig...),
+		"git config":  {"GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=" + cfg, "HOME=/nonexistent", "AGENT_SIGN_PREFER="},
+	} {
+		sock, ch := payloadAgent(t)
+		keygen, _ := fakeKeygen(t)
+		if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "k", payloadFile(t, "x")); err != nil {
+			t.Fatal(err)
+		}
+		<-ch // the payload
+		r := sshwire.NewReader((<-ch)[1:])
+		if ext, list := string(r.String()), string(r.String()); ext != extSignAny || list != "yk-git,mac-git,git" {
+			t.Errorf("%s: %s got the list %q", name, ext, list)
+		}
+	}
+}
+
+// git puts its own folder first in PATH for the programs that it starts. Another git on this machine can be too old to
+// read the repo.
+func TestUsesTheGitThatCalled(t *testing.T) {
+	real, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("no git")
+	}
+	dir, log := t.TempDir(), filepath.Join(t.TempDir(), "log")
+	script := "#!/bin/sh\necho \"$1\" >>'" + log + "'\nexec '" + real + "' \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(dir, "git"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sign := func(path string) string {
+		os.Remove(log)
+		sock, ch := payloadAgent(t)
+		keygen, _ := fakeKeygen(t)
+		repo := gitRepo(t, "origin", "https://a.example/x")
+		if err := os.WriteFile(filepath.Join(repo, "git"), []byte(script), 0o755); err != nil { // for the PATH with "."
+			t.Fatal(err)
+		}
+		env := append([]string{"AGENT_SIGN_PREFER=", "PATH=" + path, "TEST_DIR=" + repo}, noGitConfig...)
+		if err := runEnv(t, sock, keygen, env, "-Y", "sign", "-n", "git", "-f", "k", payloadFile(t, "tree "+strings.Repeat("a", 40)+"\n")); err != nil {
+			t.Fatal(err)
+		}
+		if got := string(<-ch); !strings.Contains(got, "https://a.example/x") {
+			t.Errorf("PATH=%s: no remote in %q", path, got)
+		}
+		b, _ := os.ReadFile(log)
+		return string(b)
+	}
+	if got := sign(dir + ":" + os.Getenv("PATH")); !strings.Contains(got, "config\n") || !strings.Contains(got, "cat-file\n") {
+		t.Errorf("the git that called got %q", got)
+	}
+	// With no git in PATH, and with one only in the current folder, /usr/bin/git still works.
+	if _, err := os.Stat("/usr/bin/git"); err == nil {
+		for _, path := range []string{"/nonexistent", ".:/nonexistent"} {
+			if got := sign(path); got != "" {
+				t.Errorf("PATH=%s: the other git got %q", path, got)
+			}
+		}
+	}
+}
+
 func TestVerifyIgnoresThePreference(t *testing.T) {
 	sock, ch := payloadAgent(t)
 	keygen, argsOut := fakeKeygen(t)

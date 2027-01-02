@@ -112,6 +112,81 @@ func TestClientLeavesAfterAnEarlyMessage(t *testing.T) {
 	}
 }
 
+// The client sends more messages than the relay reads ahead, and then leaves or closes its write side.
+func TestClientLeavesAfterManyEarlyMessages(t *testing.T) {
+	for name, leave := range map[string]func(*net.UnixConn) error{
+		"close":       (*net.UnixConn).Close,
+		"close write": (*net.UnixConn).CloseWrite,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, func(c *Config) { c.TimeoutSeconds = 60 })
+			h.pair()
+			c := dialAgent(t, h.sock)
+			sendFrame(t, c, signMsg(h.loginPub, []byte("first")))
+			r := h.waitPending(1)[0]
+			for range 3 {
+				sendFrame(t, c, []byte{agentRequestIDs})
+			}
+			if err := leave(c.(*net.UnixConn)); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the request ends", func() bool { return h.s.PendingCount() == 0 })
+			if got := h.get(r.ID); got.Result == nil || *got.Result != "client went away" {
+				t.Fatalf("request after the client left: %+v", got)
+			}
+		})
+	}
+}
+
+// A client that is gone gets no new request, and so no push.
+func TestNoRequestForAClientThatLeft(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	c := dialAgent(t, h.sock)
+	sendFrame(t, c, signMsg(h.loginPub, []byte("first")))
+	h.waitPending(1)
+	sendFrame(t, c, signMsg(h.loginPub, []byte("second")))
+	if err := c.(*net.UnixConn).CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if b := recvFrame(t, c); !bytes.Equal(b, failure) {
+			t.Fatalf("reply %x", b)
+		}
+	}
+	h.s.mu.Lock()
+	defer h.s.mu.Unlock()
+	if len(h.s.reqs) != 1 || len(h.s.rateLog) != 1 {
+		t.Fatalf("%d requests, %d counted", len(h.s.reqs), len(h.s.rateLog))
+	}
+}
+
+// A client that waits for its replies gets all of them, also after more messages than the relay reads ahead.
+func TestManyEarlyMessagesAreKept(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	c := dialAgent(t, h.sock)
+	data := []byte("first")
+	sendFrame(t, c, signMsg(h.loginPub, data))
+	for range 5 {
+		sendFrame(t, c, []byte{agentRequestIDs})
+	}
+	r := h.waitPending(1)[0]
+	time.Sleep(expiryCheck + 200*time.Millisecond) // the relay looks at the client at least once
+	if st, b := h.answer(r.ID, true, sigBlob(t, h.login, data)); st != 200 {
+		t.Fatalf("answer: %d %s", st, b)
+	}
+	if b := recvFrame(t, c); b[0] != agentSignResponse {
+		t.Fatalf("first reply %x", b)
+	}
+	for range 5 {
+		if b := recvFrame(t, c); b[0] != agentIdentitiesAnswer {
+			t.Fatalf("later reply %x", b)
+		}
+	}
+}
+
 // A client may send its next message before it has the reply to the first one.
 func TestEarlyMessageIsKept(t *testing.T) {
 	h := newHarness(t, nil)
@@ -400,7 +475,7 @@ func TestRateWindowCountsSleep(t *testing.T) {
 }
 
 // afterSleep is the time on a machine that slept for d: the wall time is ahead by d and the
-// monotonic reading is not. Only the runtime can make such a time, so this writes the seconds
+// monotonic reading is not. With a negative d, somebody set the clock back. Only the runtime can make such a time, so this writes the seconds
 // in the wall word, which starts at bit 30.
 func afterSleep(t *testing.T, d time.Duration) time.Time {
 	t.Helper()

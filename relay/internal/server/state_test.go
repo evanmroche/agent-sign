@@ -165,6 +165,38 @@ func TestRelayKeyFile(t *testing.T) {
 	}
 }
 
+// A process that dies in a save leaves its temporary file. The next start removes it, and no other file.
+func TestStartRemovesTemporaryFiles(t *testing.T) {
+	h := newHarness(t, nil)
+	h.pair()
+	dir := h.s.stateDir
+	for _, name := range []string{"relay.key", "pairing.json"} {
+		if _, err := writeTemp(filepath.Join(dir, name), []byte("secret")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, name := range []string{".tmp-other", "pairing.json.bak"} {
+		if err := os.WriteFile(filepath.Join(dir, name), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h2 := newHarnessDir(t, nil, dir)
+	es, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range es {
+		names = append(names, e.Name())
+	}
+	if got := strings.Join(names, " "); got != ".tmp-other pairing.json pairing.json.bak relay.key" {
+		t.Fatalf("files: %s", got)
+	}
+	if h2.s.RK() != h.s.RK() || len(h2.s.devices) != 1 {
+		t.Fatal("the start lost the key or the device")
+	}
+}
+
 func TestSyncDir(t *testing.T) {
 	if err := syncDir(t.TempDir()); err != nil {
 		t.Fatal(err)

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/base64"
 	"encoding/json"
@@ -229,6 +230,32 @@ func TestNonceKeepTime(t *testing.T) {
 	}
 }
 
+// A used call stays used when the wall clock of the relay is set, also after the sweep.
+func TestNonceAndTheWallClock(t *testing.T) {
+	for name, steps := range map[string][]struct{ wall, later time.Duration }{
+		// The clock goes back 11 minutes. Then 11 minutes pass, so the time of the call is right again.
+		"set back": {{-11 * time.Minute, 11 * time.Minute}},
+		// The clock is an hour ahead for one sweep.
+		"ahead for a moment": {{time.Hour, time.Second}, {0, 2 * time.Second}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, phone, _ := pairTwo(t)
+			hd := h.headers("GET", "/v1/requests", nil, authOpts{key: phone.transport})
+			if st, _ := h.raw("GET", "/v1/requests", nil, hd); st != 200 {
+				t.Fatalf("first use: %d", st)
+			}
+			for _, s := range steps {
+				now := afterSleep(t, s.wall).Add(s.later)
+				h.s.Now = func() time.Time { return now }
+				h.s.Sweep()
+			}
+			if st, _ := h.raw("GET", "/v1/requests", nil, hd); st != 401 {
+				t.Fatalf("second use: %d", st)
+			}
+		})
+	}
+}
+
 // A call that changed the keys or the token does not work again after a restart.
 func TestReplayAfterRestart(t *testing.T) {
 	h := newHarness(t, nil)
@@ -330,6 +357,41 @@ func TestBodyCap(t *testing.T) {
 	}
 	if st, _ := h.doAs(phone, "POST", "/v1/token", bytes.Repeat([]byte("x"), 64<<10+1)); st != 413 {
 		t.Fatalf("a body over the cap: %d", st)
+	}
+}
+
+// A body is one JSON object with nothing after it.
+func TestTextAfterTheBody(t *testing.T) {
+	h, phone, _ := pairTwo(t)
+	for path, body := range map[string]string{
+		"/v1/token":    `{"apns_token":"","apns_env":"production"}`,
+		"/v1/presence": `{"active":true,"keys":[]}`,
+	} {
+		for end, want := range map[string]int{"": 200, " \n": 200, "}": 400, "]": 400, "}x": 400, "{}": 400, "x": 400} {
+			if st, b := h.doAs(phone, "POST", path, []byte(body+end)); st != want {
+				t.Errorf("%s with %q after the body: %d %s, want %d", path, end, st, b, want)
+			}
+		}
+	}
+}
+
+// Only a body over the cap is too large.
+func TestBrokenBody(t *testing.T) {
+	h := newHarness(t, nil)
+	c, err := net.Dial("tcp", h.hs.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "POST /v1/pair HTTP/1.1\r\nHost: relay\r\nTransfer-Encoding: chunked\r\n\r\nnot a size\r\n")
+	resp, err := http.ReadResponse(bufio.NewReader(c), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if b, _ := io.ReadAll(resp.Body); resp.StatusCode != 400 {
+		t.Fatalf("a broken chunk: %d %s", resp.StatusCode, b)
 	}
 }
 
@@ -544,6 +606,29 @@ func TestPairCodeLimits(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(h.s.stateDir, "pairing.json")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// A code is over after 10 minutes, also when the wall clock went back in that time or the machine slept.
+func TestPairCodeAndTheWallClock(t *testing.T) {
+	for name, c := range map[string]struct {
+		wall, later time.Duration
+		want        int
+	}{
+		"set back, 9 minutes later":  {-time.Hour, 9 * time.Minute, 200},
+		"set back, 11 minutes later": {-time.Hour, 11 * time.Minute, 401},
+		"slept for 11 minutes":       {11 * time.Minute, 0, 401},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, nil)
+			d := newSigner(t, "iphone", "git")
+			_, code := h.newLink()
+			now := afterSleep(t, c.wall).Add(c.later)
+			h.s.Now = func() time.Time { return now }
+			if st, b := h.raw("POST", "/v1/pair", d.body(code), nil); st != c.want {
+				t.Fatalf("%d %s, want %d", st, b, c.want)
+			}
+		})
 	}
 }
 

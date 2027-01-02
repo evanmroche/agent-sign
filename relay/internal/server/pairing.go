@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -108,7 +109,7 @@ func (p *Device) isLate(path string, t int64, now time.Time) bool {
 func (p *Device) beforePairing(t int64, now time.Time) bool { return isAfter(p.Paired, t, now) }
 
 // isAfter reports whether the event at a came after the call at t. An event too far ahead is from a time when the clock
-// of the relay was wrong. No call from then can come again, so the event must not hold the device back.
+// of the relay was wrong, so it must not hold the device back. SECURITY.md names the cost: an old call can then work again.
 func isAfter(a, t int64, now time.Time) bool { return a > t && a-now.Unix() <= clockSkew }
 
 // lateCall is the answer to a call that isLate or beforePairing refuses.
@@ -432,7 +433,7 @@ func writeFileAtomic(path string, b []byte) error {
 // writeTemp writes b to a new 0600 file next to path, syncs it, and returns its
 // name. It leaves no file on an error.
 func writeTemp(path string, b []byte) (string, error) {
-	f, err := os.CreateTemp(filepath.Dir(path), ".tmp-"+filepath.Base(path))
+	f, err := os.CreateTemp(filepath.Dir(path), tempPrefix(path))
 	if err != nil {
 		return "", err
 	}
@@ -452,6 +453,28 @@ func writeTemp(path string, b []byte) (string, error) {
 	}
 	return f.Name(), nil
 }
+
+// removeTemps deletes the files that writeTemp left when the process died in a save. They can hold secrets of a device
+// that is not paired any more. Nothing else may save to these paths at the same time.
+func removeTemps(logger *log.Logger, paths ...string) {
+	for _, path := range paths {
+		es, err := os.ReadDir(filepath.Dir(path))
+		if err != nil {
+			logger.Printf("cannot look for old temporary files: %v", err)
+			continue
+		}
+		for _, e := range es {
+			if !strings.HasPrefix(e.Name(), tempPrefix(path)) {
+				continue
+			}
+			if err := os.Remove(filepath.Join(filepath.Dir(path), e.Name())); err != nil {
+				logger.Printf("cannot remove an old temporary file: %v", err)
+			}
+		}
+	}
+}
+
+func tempPrefix(path string) string { return ".tmp-" + filepath.Base(path) }
 
 // syncDir makes a rename, link, or remove in dir survive a power loss. Some file
 // systems cannot sync a directory. That is not an error.

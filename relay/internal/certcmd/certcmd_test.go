@@ -161,6 +161,20 @@ func TestListAsksAllAtOnce(t *testing.T) {
 	}
 }
 
+// The relay skips a name with a space, and then its device gets no request.
+func TestSpacesInTheList(t *testing.T) {
+	for list, want := range map[string]string{"yk-ca, ssh-ca": "yk-ca,ssh-ca", " yk-ca ,\tssh-ca ": "yk-ca,ssh-ca"} {
+		f, sock, in, out := setup(t, "ok")
+		var stderr bytes.Buffer
+		if code := Run([]string{"-key", list, "-in", in, "-out", out, "-sock", sock}, &stderr); code != 0 {
+			t.Fatalf("%q: exit %d: %s", list, code, stderr.String())
+		}
+		if len(f.anyLists) != 1 || f.anyLists[0] != want {
+			t.Errorf("%q: the relay got %q, want %q", list, f.anyLists, want)
+		}
+	}
+}
+
 func TestFailedListAsksNoMore(t *testing.T) {
 	for mode, want := range map[string]string{"deny": ErrRefused.Error(), "none": errNotAsked.Error()} {
 		f, sock, in, out := setup(t, mode)

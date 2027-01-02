@@ -505,8 +505,22 @@ func send(ctx context.Context, hc *http.Client, req *http.Request) error {
 		answer.Reason = strconv.Quote(string(bytes.TrimSpace(msg)))
 	}
 	se := &statusError{status: resp.StatusCode, reason: answer.Reason}
-	if n, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && n > 0 {
-		se.retryAfter = time.Duration(min(n, 3600)) * time.Second
-	}
+	se.retryAfter = retryAfter(resp.Header.Get("Retry-After"), resp.Header.Get("Date"))
 	return se
+}
+
+// retryAfter reads a Retry-After header: a number of seconds, or a date. It returns 0 for a time that is over and for
+// any other text, and at most one hour. date is the Date of the same answer, so a wrong clock here changes nothing.
+func retryAfter(v, date string) time.Duration {
+	var d time.Duration
+	if n, err := strconv.Atoi(v); err == nil {
+		d = time.Duration(max(0, min(n, 3600))) * time.Second
+	} else if at, err := http.ParseTime(v); err == nil {
+		now, err := http.ParseTime(date)
+		if err != nil {
+			now = time.Now()
+		}
+		d = at.Sub(now)
+	}
+	return max(0, min(d, time.Hour))
 }

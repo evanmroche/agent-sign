@@ -133,8 +133,13 @@ func (s *Server) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, path, http.StatusRequestTimeout, "the body took too long")
 		return
 	}
-	if err != nil {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
 		s.fail(w, path, http.StatusRequestEntityTooLarge, "body too large")
+		return
+	}
+	if err != nil {
+		s.fail(w, path, http.StatusBadRequest, "cannot read the body")
 		return
 	}
 	s.Sweep()
@@ -349,11 +354,16 @@ func allDigits(s string) bool {
 }
 
 func strictJSON(body []byte, v any) error {
-	dec := json.NewDecoder(bytes.NewReader(body))
+	return decodeOne(json.NewDecoder(bytes.NewReader(body)), v)
+}
+
+// decodeOne reads one JSON value, and refuses anything but white space after it.
+func decodeOne(dec *json.Decoder, v any) error {
 	if err := dec.Decode(v); err != nil {
 		return err
 	}
-	if dec.More() {
+	// More is false before a } or a ], so it does not find each kind of text.
+	if _, err := dec.Token(); err != io.EOF {
 		return errors.New("trailing data")
 	}
 	return nil
@@ -404,7 +414,7 @@ func (s *Server) handlePair(w http.ResponseWriter, r *http.Request, path string,
 	}
 	s.mu.Lock()
 	// The code must match, be under 10 minutes old, and not used yet.
-	if s.code == nil || !now.Round(0).Before(s.codeExp) || subtle.ConstantTimeCompare(s.code, code) != 1 {
+	if s.code == nil || s.codeOverLocked(now) || subtle.ConstantTimeCompare(s.code, code) != 1 {
 		s.mu.Unlock()
 		s.logRefusal(r, "bad pairing code")
 		s.fail(w, path, http.StatusUnauthorized, "bad pairing code")

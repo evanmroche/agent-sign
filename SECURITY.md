@@ -26,7 +26,7 @@ the steps.
 - **The link between phone and relay.** The phone pins the relay's Ed25519 key at pairing and drops
   any response the relay did not sign. A Secure Enclave transport key signs every phone call: the
   relay's ID, the method, the path, a time, a nonce, the app's version, and a hash of the body. So a
-  call works once, at one relay, for about 2 minutes.
+  call works once, at one relay, for about 2 minutes. This needs a right clock: see below.
 - **The pairing.** The relay's signed answer names the exact call that it took. So a proxy that swaps
   the keys on the way does not get past the device. The relay can still hold the wrong keys then, until
   you run `agent-sign unpair`.
@@ -121,6 +121,11 @@ the steps.
   `sudo agent-sign devices` lists the devices, and `ssh-add -L` lists the keys. Such a proxy can also show a request
   again for up to 120 seconds after its end, and keep the signature if you approve it. It cannot change what a card shows,
   and it cannot sign.
+- **A clock that goes back can let an old call work again.** The relay keeps the nonce of each call for 10 minutes. When its
+  clock then goes back to the time of an older call, somebody who recorded that call can send it again. A recorded
+  call cannot be changed, so it can only do the same thing again. An old change of the keys or of the banners can also undo a
+  newer one then. Keep the time of the server in sync. After such a step of the clock, look at the
+  devices with `sudo agent-sign devices`, and at the keys with `ssh-add -L`.
 - **Another user of the relay's machine can disturb it.** Each program there can open connections to the relay's port. The
   relay closes those that make no good call. But a program that uses up the network or the processor can still deny
   service. A program can also take the port while the relay restarts. The relay then does not start until that program

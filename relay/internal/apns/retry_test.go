@@ -21,6 +21,7 @@ type answer struct {
 	status     int
 	reason     string
 	retryAfter string
+	date       string // instead of the right Date
 }
 
 // fakeAPNs answers the pushes with the given answers in turn, then with 200. tokens returns
@@ -40,6 +41,9 @@ func fakeAPNs(t *testing.T, answers ...answer) (c *Client, tokens func() []strin
 		if a := answers[n]; a.status != 0 {
 			if a.retryAfter != "" {
 				w.Header().Set("Retry-After", a.retryAfter)
+			}
+			if a.date != "" {
+				w.Header().Set("Date", a.date)
 			}
 			w.WriteHeader(a.status)
 			io.WriteString(w, `{"reason":"`+a.reason+`"}`)
@@ -361,6 +365,47 @@ func TestRetryAfter(t *testing.T) {
 			t.Errorf("gave up after %v", d)
 		}
 	})
+}
+
+// RFC 9110 also allows a date in Retry-After.
+func TestRetryAfterDate(t *testing.T) {
+	waits(t, func(t *testing.T) {
+		start := time.Now()
+		date := func(d time.Duration) string { return start.Add(d).UTC().Format(http.TimeFormat) }
+		c, _ := fakeAPNs(t, answer{status: 503, reason: "ServiceUnavailable", retryAfter: date(4 * time.Second)})
+		if err := push(c, 10*time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if d := time.Since(start); d < 4*time.Second || d > 5*time.Second {
+			t.Errorf("tried again after %v, want 4s", d)
+		}
+		for value, want := range map[string]time.Duration{
+			date(time.Hour):       time.Hour - time.Since(start),
+			date(100 * time.Hour): time.Hour, // the same limit as for seconds
+			date(-time.Hour):      0,
+			"soon":                0,
+			"-10000000000":        0,
+		} {
+			c, _ := fakeAPNs(t, answer{status: 429, reason: "TooManyRequests", retryAfter: value})
+			c.Once = true
+			if _, _, got := Refusal(push(c, 10*time.Second)); got != want {
+				t.Errorf("%q: %v, want %v", value, got, want)
+			}
+		}
+	})
+}
+
+// The clock of Apple counts, and not the one here.
+func TestRetryAfterDateAndTheClock(t *testing.T) {
+	for _, off := range []time.Duration{-30 * time.Minute, 30 * time.Minute} {
+		apple := time.Now().Add(off).UTC()
+		c, _ := fakeAPNs(t, answer{status: 429, reason: "TooManyRequests", date: apple.Format(http.TimeFormat),
+			retryAfter: apple.Add(time.Minute).Format(http.TimeFormat)})
+		c.Once = true
+		if _, _, got := Refusal(push(c, 10*time.Second)); got != time.Minute {
+			t.Errorf("%v: %v, want 1m", off, got)
+		}
+	}
 }
 
 func TestErrUnregistered(t *testing.T) {

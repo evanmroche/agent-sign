@@ -73,6 +73,11 @@ func main() {
 		mode := fl.String("agent-mode", fmt.Sprintf("%#o", defaultAgentMode), "mode of the agent socket (0600 or 0660)")
 		update := fl.String("update-state", defaultUpdateState, "file with the state of the updater (empty: the desk installs this relay)")
 		fl.Parse(args)
+		// The flag package stops at the first extra word, so the flags after it would not count.
+		if fl.NArg() > 0 {
+			fmt.Fprintf(os.Stderr, "agent-sign: serve takes only flags, not %q\n", fl.Arg(0))
+			os.Exit(2)
+		}
 		agentMode, err := parseAgentMode(*mode)
 		if err != nil {
 			fmt.Fprintln(os.Stderr, "agent-sign:", err)
@@ -123,7 +128,7 @@ func parseAgentMode(s string) (os.FileMode, error) {
 }
 
 func serve(cfgPath, stateDir, runDir, updateState string, agentMode os.FileMode) error {
-	logger := log.New(os.Stderr, "", 0)
+	logger := log.New(trimWriter{defaultLog(), os.Stderr}, "", 0)
 	// Every file and socket the daemon makes starts private. The agent socket
 	// is opened to its group below.
 	syscall.Umask(0o077)

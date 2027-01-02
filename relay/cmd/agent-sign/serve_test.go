@@ -190,6 +190,28 @@ func TestServeProcess(t *testing.T) {
 	r.start()
 }
 
+// A flag after an extra word must not get lost: the socket could be open to more users than asked.
+func TestServeRefusesAnExtraWord(t *testing.T) {
+	r, addr, conf := newRelayProc(t)
+	conf(addr, "")
+	c := r.command("serve", "-config", r.cfg, "-state", r.state, "-run", r.run, "extra", "-agent-mode", "0600")
+	var out bytes.Buffer
+	c.Stdout, c.Stderr = &out, &out
+	if err := c.Start(); err != nil {
+		t.Fatal(err)
+	}
+	// Without the check the relay runs on.
+	stop := time.AfterFunc(5*time.Second, func() { c.Process.Kill() })
+	defer stop.Stop()
+	c.Wait()
+	if c.ProcessState.ExitCode() != 2 || !strings.Contains(out.String(), `not "extra"`) {
+		t.Fatalf("%v: %s", c.ProcessState, out.String())
+	}
+	if _, err := os.Stat(r.run); !os.IsNotExist(err) {
+		t.Fatalf("serve made its folder: %v", err)
+	}
+}
+
 func TestPrintDevicesPushError(t *testing.T) {
 	no := false
 	var b strings.Builder

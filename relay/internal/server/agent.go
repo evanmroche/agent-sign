@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/crypto/ssh"
+	"golang.org/x/sys/unix"
 
 	"github.com/evanmroche/agent-sign/relay/internal/apns"
 	"github.com/evanmroche/agent-sign/relay/internal/caller"
@@ -96,6 +97,7 @@ type agentState struct {
 
 // agentConn is the state the relay keeps per agent connection.
 type agentConn struct {
+	conn      *net.UnixConn // nil in a test
 	caller    caller.Info
 	binds     []Bind
 	bindBytes int
@@ -184,7 +186,7 @@ func (s *Server) handleAgentConn(nc net.Conn) {
 		s.logLimited(uid, "agent: no caller credentials: %v", err)
 		return
 	}
-	st := &agentConn{caller: info, binds: []Bind{}, gone: make(chan struct{})}
+	st := &agentConn{conn: uc, caller: info, binds: []Bind{}, gone: make(chan struct{})}
 	msgs := make(chan []byte, 1)
 	stop := make(chan struct{})
 	defer close(stop)
@@ -237,6 +239,30 @@ func (st *agentConn) read(nc net.Conn, msgs chan<- []byte, stop <-chan struct{})
 			return
 		}
 	}
+}
+
+// left reports whether the client has closed its side. The kernel knows that also while read holds a
+// message that nobody has taken yet, and so cannot get to the end of the connection.
+func (st *agentConn) left() bool {
+	select {
+	case <-st.gone:
+		return true
+	default:
+	}
+	if st.conn == nil {
+		return false
+	}
+	raw, err := st.conn.SyscallConn()
+	if err != nil {
+		return false
+	}
+	gone := false
+	raw.Control(func(fd uintptr) {
+		p := []unix.PollFd{{Fd: int32(fd), Events: pollLeft}}
+		n, err := unix.Poll(p, 0)
+		gone = err == nil && n > 0 && p[0].Revents&(pollLeft|unix.POLLHUP) != 0
+	})
+	return gone
 }
 
 // replied ends the request that the last message made, now that its reply is written.
@@ -820,6 +846,9 @@ func (s *Server) admitGroupLocked(st *agentConn, ts []target, now time.Time) ([]
 	if s.agent.stopping {
 		return nil, "relay stopped"
 	}
+	if st.left() {
+		return nil, "client went away"
+	}
 	if len(s.devices) == 0 {
 		return nil, "not paired"
 	}
@@ -907,8 +936,8 @@ func (s *Server) newGroupLocked(st *agentConn, ts []target, data []byte, flags u
 }
 
 // planPushesLocked returns the alert pushes of a new group. A device whose owner is at it right
-// now goes first. The others get their push after escalateAfter, unless the group has ended by
-// then. With nobody active, all go at once.
+// now goes first. The others get their push after escalateAfter, or after half of a short timeout,
+// unless the group has ended by then. With nobody active, all go at once.
 func (s *Server) planPushesLocked(ts []target, g *reqGroup, now time.Time) []pushTo {
 	if s.Push == nil && s.gateway == nil {
 		return nil
@@ -926,7 +955,7 @@ func (s *Server) planPushesLocked(ts []target, g *reqGroup, now time.Time) []pus
 		}
 		var delay time.Duration
 		if anyActive && !s.activeLocked(t.d, t.k.name, now) {
-			delay = s.escalateAfter
+			delay = min(s.escalateAfter, s.Timeout/2)
 		}
 		pushes = append(pushes, pushTo{device: t.d.Device, tk: t.d.tkRaw, env: t.d.APNsEnv, token: t.d.APNsToken,
 			ticket: t.d.Ticket, notifyKey: t.d.notifyKey, id: g.members[i].ID, uid: g.members[i].uid, delay: delay})
@@ -982,6 +1011,11 @@ func (s *Server) waitGroup(st *agentConn, g *reqGroup) {
 			end(StateFailed, "client went away")
 			return
 		case <-wall.C:
+			// gone stays open when the client sent more than one message before it left.
+			if st.left() {
+				end(StateFailed, "client went away")
+				return
+			}
 			s.mu.Lock()
 			s.expireLocked(s.Now())
 			s.mu.Unlock()
@@ -1039,6 +1073,15 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, expires
 		s.pushThrough(ctx, p, expires)
 		return
 	}
+	// During the wait the phone can send a new address, or turn banners off.
+	s.mu.Lock()
+	d := s.currentDeviceLocked(p.tk)
+	if d == nil || !s.hasAddress(d) {
+		s.mu.Unlock()
+		return
+	}
+	p.env, p.token, p.ticket, p.notifyKey = d.APNsEnv, d.APNsToken, d.Ticket, d.notifyKey
+	s.mu.Unlock()
 	n, err := s.notification(p, pushwire.OpNew, expires)
 	if err != nil {
 		s.Log.Printf("push id=%s device=%q: %v", p.id, p.device, err)
@@ -1051,8 +1094,11 @@ func (s *Server) pushRequest(ctx context.Context, g *reqGroup, p pushTo, expires
 	if known {
 		s.notePush(p, err)
 	}
+	if errors.Is(err, apns.ErrUnregistered) {
+		return // no banner can be there, and Apple wants no more pushes to a dead address
+	}
 
-	// Even after an error: APNs may still deliver the alert.
+	// Even after another error: APNs may still deliver the alert.
 	<-g.done
 	cctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()

@@ -28,7 +28,7 @@ const (
 	ticketMax = 91 * 24 * time.Hour
 )
 
-// Errors of OpenTicket.
+// Errors of OpenTicket and CheckEnd.
 var (
 	ErrTicket      = errors.New("pushwire: bad ticket")
 	ErrTicketEnded = errors.New("pushwire: the ticket has ended")
@@ -63,9 +63,18 @@ func is16Bytes(s string) bool {
 	return err == nil && len(b) == 16 && len(s) == 22
 }
 
-func (t *Ticket) check(now time.Time) error {
+func (t *Ticket) check() error {
 	if t.V != 1 || !tokenRE.MatchString(t.Token) || len(t.Key) != ed25519.PublicKeySize || !is16Bytes(t.ID) ||
-		len(t.Revoke) != sha256.Size || t.Exp > now.Add(ticketMax).Unix() {
+		len(t.Revoke) != sha256.Size {
+		return ErrTicket
+	}
+	return nil
+}
+
+// CheckEnd checks the end of the ticket. Call it only after the time of a signed call showed that the clock of
+// the service is right: with a wrong clock, every relay would hear that its ticket has ended, and drop it.
+func (t *Ticket) CheckEnd(now time.Time) error {
+	if t.Exp > now.Add(ticketMax).Unix() {
 		return ErrTicket
 	}
 	if t.Exp <= now.Unix() {
@@ -102,9 +111,9 @@ func SealTicket(keyID byte, pub *ecdh.PublicKey, host string, t Ticket) ([]byte,
 	return append([]byte{keyID}, sealed...), nil
 }
 
-// OpenTicket opens and checks a ticket. keys holds the ticket keys of the service, by ID. Anybody
-// can make a ticket, because the key that seals it is public: nothing in it is proof.
-func OpenTicket(keys map[byte]*ecdh.PrivateKey, host string, raw []byte, now time.Time) (*Ticket, error) {
+// OpenTicket opens a ticket, and checks all but its end: see CheckEnd. keys holds the ticket keys of the service,
+// by ID. Anybody can make a ticket, because the key that seals it is public: nothing in it is proof.
+func OpenTicket(keys map[byte]*ecdh.PrivateKey, host string, raw []byte) (*Ticket, error) {
 	if len(raw) != TicketSize {
 		return nil, ErrTicket
 	}
@@ -125,7 +134,7 @@ func OpenTicket(keys map[byte]*ecdh.PrivateKey, host string, raw []byte, now tim
 	if StrictJSON(text, &t) != nil {
 		return nil, ErrTicket
 	}
-	return &t, t.check(now)
+	return &t, t.check()
 }
 
 // StrictJSON reads one JSON object with no unknown field and nothing after it.

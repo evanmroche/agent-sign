@@ -369,3 +369,41 @@ func TestPushSecretsStayInTheFile(t *testing.T) {
 		t.Errorf("pairing.json: %v %v", i.Mode(), err)
 	}
 }
+
+// Apple said that the address is dead, so no banner can be there, and Apple wants no more pushes to it. After any
+// other error the alert can still arrive, so the clear push goes out.
+func TestNoClearPushToADeadAddress(t *testing.T) {
+	t.Parallel()
+	for name, c := range map[string]struct {
+		err   error
+		clear int
+	}{
+		"dead address": {err: fmt.Errorf("apns: status 410: %w", apns.ErrUnregistered)},
+		"other error":  {err: errors.New("apns: status 500"), clear: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, phone, p := phoneOnly(t)
+			h.postToken(phone, 200, sealedBody)
+			p.err = c.err
+			ch := asyncSign(h.client(), phone.pub("login"), []byte("data"))
+			r := h.waitPendingAs(phone)
+			select {
+			case <-p.sent:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no alert push")
+			}
+			h.answerAs(phone, r.ID, false, "")
+			waitResult(t, ch)
+			// The alert and the clear push are both over when this returns.
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			h.s.Shutdown(ctx)
+			if ctx.Err() != nil {
+				t.Fatal("the pushes did not end")
+			}
+			if n := len(p.clear); n != c.clear {
+				t.Errorf("%d clear pushes, want %d", n, c.clear)
+			}
+		})
+	}
+}

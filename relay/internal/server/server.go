@@ -100,7 +100,8 @@ type Server struct {
 	mu         sync.Mutex
 	devices    []*Device // never changed in place: a change makes a new slice
 	code       []byte
-	codeExp    time.Time
+	codeExp    time.Time // wall clock only
+	codeMade   time.Time // with the monotonic clock
 	reqs       map[string]*request
 	seq        uint64
 	payloads   map[uint32]map[[sha512.Size]byte]payloadEntry
@@ -112,6 +113,7 @@ type Server struct {
 	presence   map[*Device]presence     // last presence report per paired device
 	pushes     map[string]*pushState    // last push result per device name
 	unsaved    bool                     // pairing.json does not hold the current devices
+	ticketOver map[string]time.Time     // since when the ticket of a transport key is over, see dropEndedTicketsLocked
 	pushLog    map[pushUser][]time.Time // the pushes through the push service of the last day
 	blocked    map[string]bool          // removed devices whose unpair reported a failed save, until the owner repeats it
 
@@ -148,6 +150,7 @@ func New(cfg Config, stateDir string, logger *log.Logger) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	removeTemps(logger, keyPath, pairPath)
 	s := &Server{
 		cfg:           cfg,
 		stateDir:      stateDir,
@@ -346,7 +349,9 @@ func (s *Server) sweepLocked(now time.Time) {
 		}
 	}
 	for n, exp := range s.nonces {
-		if now.After(exp) {
+		// Both clocks must agree. The wall clock can be set back, so that a used call gets its time again. It can
+		// also be ahead for a moment. The monotonic clock stops while the machine sleeps.
+		if now.After(exp) && now.Round(0).After(exp.Round(0)) {
 			delete(s.nonces, n)
 		}
 	}

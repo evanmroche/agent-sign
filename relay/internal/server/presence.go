@@ -28,7 +28,7 @@ func (s *Server) handlePresence(w http.ResponseWriter, path string, dev *Device,
 	}
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&b); err != nil || dec.More() || b.Active == nil || b.Keys == nil {
+	if err := decodeOne(dec, &b); err != nil || b.Active == nil || b.Keys == nil {
 		s.fail(w, path, http.StatusBadRequest, "bad JSON")
 		return
 	}

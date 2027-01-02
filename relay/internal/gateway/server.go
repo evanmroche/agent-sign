@@ -275,12 +275,10 @@ func (s *Server) checked(r *http.Request, body []byte, from *caller) (res result
 	if pushwire.StrictJSON(body, &c) != nil || len(c.Blob) != pushwire.BlobSize {
 		return badRequest
 	}
-	t, err := pushwire.OpenTicket(s.cfg.TicketKeys, s.cfg.Host, c.Ticket, now)
+	t, err := pushwire.OpenTicket(s.cfg.TicketKeys, s.cfg.Host, c.Ticket)
 	switch {
 	case errors.Is(err, pushwire.ErrUnknownKey):
 		return unknownKey
-	case errors.Is(err, pushwire.ErrTicketEnded):
-		return ended
 	case err != nil:
 		return badRequest
 	}
@@ -289,7 +287,16 @@ func (s *Server) checked(r *http.Request, body []byte, from *caller) (res result
 		return badAuth
 	}
 	if now.Sub(at).Abs() > pushwire.MaxSkew {
+		if s.limits.wrongClock(from, now) {
+			s.warn("many callers have another time: check the clock of this service")
+		}
 		return badClock
+	}
+	// After the clock too: see CheckEnd.
+	if err := t.CheckEnd(now); errors.Is(err, pushwire.ErrTicketEnded) {
+		return ended
+	} else if err != nil {
+		return badRequest
 	}
 	// After the clock, because the relay takes this time from the same one. A relay with a slow clock can name a
 	// time that is just over. An older one is a mistake.

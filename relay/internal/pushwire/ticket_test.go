@@ -71,8 +71,11 @@ func TestTicketVectors(t *testing.T) {
 	if err := json.Unmarshal(b, &v); err != nil {
 		t.Fatal(err)
 	}
-	got, err := OpenTicket(keys, v.Host, v.Sealed, time.Unix(v.Now, 0))
+	got, err := OpenTicket(keys, v.Host, v.Sealed)
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err := got.CheckEnd(time.Unix(v.Now, 0)); err != nil {
 		t.Fatal(err)
 	}
 	if got.Token != v.Want.Token || got.ID != v.Want.ID || got.Exp != v.Want.Exp || string(got.Key) != string(v.Want.Key) {
@@ -133,14 +136,18 @@ func TestOpenTicketRefuses(t *testing.T) {
 		"two objects":    {text(string(plain) + "{}"), ErrTicket},
 		"text, not JSON": {text("hello"), ErrTicket},
 	} {
-		if _, err := OpenTicket(keys, "push.example.com", c.raw, now); !errors.Is(err, c.want) {
+		x, err := OpenTicket(keys, "push.example.com", c.raw)
+		if err == nil {
+			err = x.CheckEnd(now)
+		}
+		if !errors.Is(err, c.want) {
 			t.Errorf("%s: %v, want %v", name, err, c.want)
 		}
 	}
-	if _, err := OpenTicket(keys, "other.example.com", good, now); !errors.Is(err, ErrUnknownKey) {
+	if _, err := OpenTicket(keys, "other.example.com", good); !errors.Is(err, ErrUnknownKey) {
 		t.Errorf("another host: %v", err)
 	}
-	if _, err := OpenTicket(keys, "push.example.com", good, now); err != nil {
+	if _, err := OpenTicket(keys, "push.example.com", good); err != nil {
 		t.Error(err)
 	}
 }
@@ -202,11 +209,11 @@ func FuzzOpenTicket(f *testing.F) {
 	raw, _ := SealTicket(7, k.PublicKey(), "h", testTicket(now))
 	f.Add(raw, []byte(`{"v":1}`))
 	f.Fuzz(func(t *testing.T, raw, text []byte) {
-		if x, err := OpenTicket(map[byte]*ecdh.PrivateKey{7: k}, "h", raw, now); err == nil && !tokenRE.MatchString(x.Token) {
+		if x, err := OpenTicket(map[byte]*ecdh.PrivateKey{7: k}, "h", raw); err == nil && !tokenRE.MatchString(x.Token) {
 			t.Fatal(x.Token)
 		}
 		var x Ticket
-		if StrictJSON(text, &x) == nil && x.check(now) == nil && !tokenRE.MatchString(x.Token) {
+		if StrictJSON(text, &x) == nil && x.check() == nil && !tokenRE.MatchString(x.Token) {
 			t.Fatal(x.Token)
 		}
 	})

@@ -161,31 +161,39 @@ write_key() {
 }
 if [ "$mode" = env ]; then
   write_key "$envkey"
+  # quote prints a value in single quotes for the shell. A path can hold an apostrophe.
+  quote() { printf "'%s'" "$(printf '%s\n' "$1" | sed "s/'/'\\\\''/g")"; }
   # GIT_CONFIG_* outranks every git config file (git 2.31 and later).
-  echo "export SSH_AUTH_SOCK='$SOCK'"
+  echo "export SSH_AUTH_SOCK=$(quote "$SOCK")"
   if [ -n "$prefer" ]; then
     echo "export GIT_CONFIG_COUNT=4"
   else
     echo "export GIT_CONFIG_COUNT=3"
   fi
   echo "export GIT_CONFIG_KEY_0=gpg.format GIT_CONFIG_VALUE_0=ssh"
-  echo "export GIT_CONFIG_KEY_1=gpg.ssh.program GIT_CONFIG_VALUE_1='$PROG'"
-  echo "export GIT_CONFIG_KEY_2=user.signingkey GIT_CONFIG_VALUE_2='$envkey'"
+  echo "export GIT_CONFIG_KEY_1=gpg.ssh.program GIT_CONFIG_VALUE_1=$(quote "$PROG")"
+  echo "export GIT_CONFIG_KEY_2=user.signingkey GIT_CONFIG_VALUE_2=$(quote "$envkey")"
   if [ -n "$prefer" ]; then
     echo "export GIT_CONFIG_KEY_3=agent-sign.prefer GIT_CONFIG_VALUE_3='$prefer'"
   fi
   exit 0
 fi
+# git refuses to set a key that has two values. Find that before the first change, or git would have half of the new settings.
+for k in gpg.format gpg.ssh.program user.signingkey agent-sign.prefer; do
+  [ "$(git config --global --get-all "$k" | wc -l)" -le 1 ] ||
+    { echo "$k has more than one value in the global git config. Nothing changed. Keep one, then run this again: git config --global --get-all $k" >&2; exit 1; }
+done
 save_old
 write_key "$keyfile"
-git config --global gpg.format ssh
+# The format goes last. When a write fails, a git that signed with OpenPGP still does.
 git config --global gpg.ssh.program "$PROG"
-git config --global user.signingkey "$keyfile"
 if [ -n "$prefer" ]; then
   git config --global agent-sign.prefer "$prefer"
 else
   git config --global --unset agent-sign.prefer || true
 fi
+git config --global user.signingkey "$keyfile"
+git config --global gpg.format ssh
 # "git config --global" writes past an [include]. A file that is included after the new line wins, and
 # git would then sign with its key and ask no device.
 failed=0

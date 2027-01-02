@@ -1052,8 +1052,8 @@ An answer is `{"ok":true}` or `{"ok":false,"error":"<error>"}`:
 | 429 | `slow_down`, with `Retry-After` | `failing`. No other try for this request |
 | 502, 503 | `apple`, `off` | Up to 3 tries while the request lives |
 
-The checks go in this order: limits of the address, open calls, size, JSON, ticket, end, revoked, signature, time
-(120 seconds), `expires`, nonce, limits of the ticket and the phone, then Apple. The service sets each visible word,
+The checks go in this order: limits of the address, open calls, size, JSON, ticket, signature, time
+(120 seconds), end, revoked, `expires`, nonce, limits of the ticket and the phone, then Apple. The service sets each visible word,
 the topic, the priority, and the collapse ID, and cuts `expires` to 75 seconds from now. It sends only
 alerts, and only to production. So the relay sends it no `end` blob, and an answered banner stays until
 the app or the extension runs again.
@@ -1074,7 +1074,7 @@ the app or the extension runs again.
 | The same, second step | 5000 an hour. After that, each caller with no good push in 24 hours waits too |
 | All pushes | A daily cap from the config |
 
-The service keeps no push address. In memory it holds nonces for 5 minutes, and counters under a keyed
+The service keeps no push address. In memory it holds nonces for 5 minutes, or longer after its clock was wrong, and counters under a keyed
 hash for about 24 hours. The hash key is new at each start. It writes no file: its config and its keys come
 from the environment. Its log has alarms and totals for each day. It never has an address, a token, a
 ticket, a blob, or a line for one push. `relay/deploy/gateway/README.md` says how to run it.
@@ -1108,7 +1108,8 @@ In the status, `push` is then
 | None | `{"apns_token":"","apns_env":"production"}` |
 
 - A relay with a push service answers `409` to a token, and a relay with none answers `409` to a ticket.
-- The relay drops a ticket whose `ticket_ends` is over. Health warns from 14 days before that.
+- The relay drops a ticket whose `ticket_ends` is over for 10 minutes, because its clock can be wrong for a moment.
+  Health warns from 14 days before the end.
 - The app offers the service only when the build has one, its host is the same as `host`, and the build
   uses the production push environment. Any other relay cannot send banners to it.
 - `ticket_ends` is a claim of the phone, for display. Only the ticket counts at the service.
@@ -1564,8 +1565,8 @@ wrapper" says what the client does.
 ### When each device gets its push
 
 - When the owner is at one of the devices asked (a fresh active presence report that lists its key),
-  the other devices wait. They get their push after 15 seconds, and only if the request is still
-  open. So the phone stays quiet while the owner approves at the Mac, and buzzes if the owner walks
+  the other devices wait. They get their push after 15 seconds, or after half of `timeout_seconds` when that is
+  shorter, and only if the request is still open. So the phone stays quiet while the owner approves at the Mac, and buzzes if the owner walks
   away. With no active device, every push goes at once.
 
 ### The desk

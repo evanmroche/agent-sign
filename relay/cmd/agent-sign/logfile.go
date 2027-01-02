@@ -12,6 +12,19 @@ const (
 	logKeep = 1_000_000
 )
 
+// trimWriter writes the log to out, and cuts the file at path before a line when it is too large. A log.Logger writes
+// one line at a time, so no line gets lost in a cut.
+type trimWriter struct {
+	path string
+	out  *os.File
+}
+
+func (w trimWriter) Write(b []byte) (int, error) {
+	// A log that cannot be cut still gets its lines. serve has reported the error at its start.
+	trimLog(w.path, w.out)
+	return w.out.Write(b)
+}
+
 // trimLog cuts the log file at path when it is too large and out writes to it. launchd
 // never rotates the log of a LaunchAgent. The file stays the same one, because launchd
 // can hold it open. When out is a terminal, a pipe, or another file, nothing changes.

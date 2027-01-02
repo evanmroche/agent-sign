@@ -160,9 +160,9 @@ func (s *Server) NewPairLink() (string, error) {
 		return "", err
 	}
 	s.mu.Lock()
-	s.code = code
+	s.code, s.codeMade = code, s.Now()
 	// Round(0) drops the monotonic clock, which stops while the machine sleeps.
-	s.codeExp = s.Now().Round(0).Add(pairCodeLifetime)
+	s.codeExp = s.codeMade.Round(0).Add(pairCodeLifetime)
 	s.mu.Unlock()
 	enc := base64.RawURLEncoding
 	link := "agentsign://pair?v=1" +
@@ -175,6 +175,12 @@ func (s *Server) NewPairLink() (string, error) {
 	}
 	s.Log.Printf("pair: new code, valid 10 minutes")
 	return link, nil
+}
+
+// codeOverLocked reports whether the pairing code is too old by one of the two clocks. Only the wall clock counts
+// the time that the machine sleeps, and somebody can set it back. Nobody can set the monotonic clock.
+func (s *Server) codeOverLocked(now time.Time) bool {
+	return !now.Round(0).Before(s.codeExp) || now.Sub(s.codeMade) >= pairCodeLifetime
 }
 
 // Unpair removes every device and ends an open pairing code. The agent then lists no keys.

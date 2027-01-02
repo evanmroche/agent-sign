@@ -23,6 +23,9 @@ import (
 	"github.com/evanmroche/agent-sign/relay/internal/pushwire"
 )
 
+// ticketOverWait is how long the clock must say that a ticket is over before the relay removes it.
+const ticketOverWait = 10 * time.Minute
+
 // ticketWarning is how long before the end of a ticket agent-sign health starts to warn.
 const ticketWarning = 14 * 24 * time.Hour
 
@@ -304,13 +307,25 @@ func (s *Server) useGateway(ds []*Device) bool {
 	return changed
 }
 
-// dropEndedTicketsLocked removes each ticket that is over.
+// dropEndedTicketsLocked removes each ticket that is over for ticketOverWait. The wall clock can be wrong for a moment,
+// for example at boot, and only the owner can bring a ticket back. The wait uses the monotonic clock. When the push
+// service itself says that a ticket is over, notePush removes it at once.
 func (s *Server) dropEndedTicketsLocked(now time.Time) {
 	if s.gateway == nil {
 		return
 	}
+	before := s.ticketOver
+	s.ticketOver = map[string]time.Time{}
 	for _, d := range s.devices {
 		if d.Ticket == nil || d.TicketEnds > now.Unix() {
+			continue
+		}
+		since, ok := before[string(d.tkRaw)]
+		if !ok {
+			since = now
+		}
+		if now.Sub(since) < ticketOverWait {
+			s.ticketOver[string(d.tkRaw)] = since
 			continue
 		}
 		const reason = "the ticket has ended"

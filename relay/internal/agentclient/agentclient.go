@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/evanmroche/agent-sign/relay/internal/sshwire"
@@ -31,6 +32,16 @@ func RoundTrip(sock string, msg []byte, wait time.Duration) ([]byte, error) {
 		return nil, ErrTimeout
 	}
 	return reply, err
+}
+
+// NameList removes the spaces around each name in a comma list that a person wrote. The relay skips a name with a
+// space, and then it does not ask the device that has the key.
+func NameList(s string) string {
+	names := strings.Split(s, ",")
+	for i, n := range names {
+		names[i] = strings.TrimSpace(n)
+	}
+	return strings.Join(names, ",")
 }
 
 func exchange(c net.Conn, msg []byte) ([]byte, error) {

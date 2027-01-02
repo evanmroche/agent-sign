@@ -161,6 +161,7 @@ func run(sock, name, in, out string, stderr io.Writer) error {
 // ask gets the certificate: from one key, or for a list from whichever device
 // approves first.
 func ask(sock, name string, keyBlob []byte, stderr io.Writer) ([]byte, error) {
+	name = agentclient.NameList(name)
 	if !strings.Contains(name, ",") {
 		return Request(sock, name, keyBlob, Wait)
 	}

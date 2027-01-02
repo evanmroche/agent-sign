@@ -4,6 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/rand"
 	"crypto/sha256"
+	"maps"
 	"net/netip"
 	"slices"
 	"sync"
@@ -36,6 +37,9 @@ const (
 	// addressClocks is how many calls with a wrong clock are no failure, in an hour.
 	addressClocks = 20
 	networkShare  = 10
+	// clockCallers is how many addresses with a wrong clock in an hour, and no good push between, make an alarm: then
+	// the clock of the service is probably the wrong one. An IPv6 /48 counts as one address.
+	clockCallers = 3
 
 	// allOpen is the most open calls of all callers. hard_limit in fly.toml must be higher.
 	allOpen = 200
@@ -127,9 +131,12 @@ type limits struct {
 	open     int
 	tickets  map[key]pushes
 	phones   map[key]pushes
-	nonces   map[key]time.Time // the time that each call names
+	nonces   map[key]time.Time // until when to keep each one
 	total    window
 	dead     window
+
+	// The callers with a wrong clock since the last good push, at most clockCallers, and the last time of each one.
+	clockOff map[key]time.Time
 
 	known      map[key][]knownTicket // for each phone
 	knownTotal int
@@ -139,7 +146,7 @@ func newLimits(dailyCap int) *limits {
 	secret := make([]byte, 32)
 	rand.Read(secret)
 	return &limits{secret: secret, cap: dailyCap, networks: map[key]address{}, hosts: map[key]address{},
-		tickets: map[key]pushes{}, phones: map[key]pushes{}, nonces: map[key]time.Time{}, known: map[key][]knownTicket{}}
+		tickets: map[key]pushes{}, phones: map[key]pushes{}, nonces: map[key]time.Time{}, known: map[key][]knownTicket{}, clockOff: map[key]time.Time{}}
 }
 
 func (l *limits) key(kind, value string) (k key) {
@@ -263,6 +270,33 @@ func (l *limits) end(c *caller, fault, clock bool, now time.Time) {
 	})
 }
 
+// wrongClock notes a call from c with a wrong clock. It reports whether so many callers had one that the clock of the
+// service is probably wrong.
+func (l *limits) wrongClock(c *caller, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.forgetClocks(now)
+	l.clockOff[c.places[0].key] = now
+	if len(l.clockOff) > clockCallers {
+		oldest := c.places[0].key
+		for k, at := range l.clockOff {
+			if at.Before(l.clockOff[oldest]) {
+				oldest = k
+			}
+		}
+		delete(l.clockOff, oldest)
+	}
+	return len(l.clockOff) >= clockCallers
+}
+
+// forgetClocks drops the callers whose last call with a wrong clock is an hour old. The lock must be held.
+func (l *limits) forgetClocks(now time.Time) {
+	maps.DeleteFunc(l.clockOff, func(_ key, at time.Time) bool {
+		age := now.Sub(at)
+		return age < 0 || age >= time.Hour
+	})
+}
+
 // push is one push that take has counted. pushed must follow.
 type push struct {
 	ticket, phone key
@@ -335,7 +369,9 @@ func (l *limits) take(c *caller, nonce, ticket, phone key, at, now time.Time) (*
 		a.dead.n++
 		p.dead = a.dead.start
 	})
-	l.tickets[ticket], l.phones[phone], l.nonces[nonce] = t, p, at
+	l.tickets[ticket], l.phones[phone] = t, p
+	// This time has both clocks: see sweep.
+	l.nonces[nonce] = now.Add(at.Sub(now) + nonceLife)
 	done := &push{ticket: ticket, phone: phone, t: t, p: p, total: l.total.start, dead: l.dead.start}
 	if reserve != nil {
 		reserve.short.n++
@@ -373,6 +409,7 @@ func (l *limits) pushed(c *caller, p *push, how outcome, now time.Time) int {
 	}
 	if how == goodPush {
 		l.know(p.phone, p.ticket, now)
+		clear(l.clockOff)
 	}
 	if how == deadPush {
 		return l.dead.n
@@ -459,9 +496,11 @@ func (l *limits) sweep(now time.Time) {
 			delete(l.known, phone)
 		}
 	}
-	// This compares the clock on the wall, as the check of the call does. A clock that goes back keeps a nonce longer.
-	for k, at := range l.nonces {
-		if now.Sub(at) >= nonceLife {
+	l.forgetClocks(now)
+	// Both clocks must agree, as in the relay. The check of the call uses the wall clock, and that one can go back, or be
+	// ahead for a moment.
+	for k, until := range l.nonces {
+		if !now.Before(until) && !now.Round(0).Before(until.Round(0)) {
 			delete(l.nonces, k)
 		}
 	}

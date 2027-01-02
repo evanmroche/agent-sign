@@ -65,7 +65,7 @@ func fuzzRelay(f *testing.F, cfg Config) func(t *testing.T, signed bool, method,
 	}
 	pub := signer.PublicKey()
 	code := bytes.Repeat([]byte{3}, 16)
-	s.code, s.codeExp = code, now.Add(time.Minute)
+	s.code, s.codeExp, s.codeMade = code, now.Add(time.Minute), now
 	pair, _ := json.Marshal(map[string]any{
 		"code": base64.RawURLEncoding.EncodeToString(code), "device": "phone", "apns_token": "", "apns_env": "development",
 		"transport_key": x963(&transport.PublicKey), "keys": map[string]string{"git": authorizedLine(pub, "git")},
@@ -97,7 +97,7 @@ func fuzzRelay(f *testing.F, cfg Config) func(t *testing.T, signed bool, method,
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.devices = devices
-		s.code, s.codeExp = code, now.Add(time.Minute)
+		s.code, s.codeExp, s.codeMade = code, now.Add(time.Minute), now
 		s.reqs = map[string]*request{sigID: pending(sigID, data, false), certID: pending(certID, pub.Marshal(), true)}
 		clear(s.nonces)
 	}

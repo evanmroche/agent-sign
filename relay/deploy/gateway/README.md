@@ -19,7 +19,7 @@ link the relays of one phone. It cannot read a request, approve it, or sign.
 **What a thief of the server can do.** A thief gets the APNs key and can show banners with any text. A
 banner is only a hint. Only the card in the app counts.
 
-**What it keeps.** It writes no file. In memory it has nonces for 5 minutes, and counters under a keyed hash
+**What it keeps.** It writes no file. In memory it has nonces for 5 minutes, or longer after its clock was wrong, and counters under a keyed hash
 for about 24 hours. The hash key is new at each start.
 
 **What it logs.** It logs starts, stops, alarms, and totals for each day. It never logs a token, a ticket, a
@@ -206,6 +206,9 @@ Your address now waits for up to an hour. `fly apps restart <app>` ends the wait
 
 - **Alarms** are log lines that start with `alarm:`. Each kind comes at most once an hour. Read them with
   `fly logs --app <app>`.
+- **The clock:** when the clock of the service is more than 2 minutes off, no push passes, and `/healthz` still answers
+  `ok`. The alarm `many callers have another time` comes when 3 addresses have another time within an hour, with no good
+  push between. With fewer relays there is no alarm: look at `clock=` in the daily totals.
 - **Stop all pushes now:** stop each machine. This needs no build.
 
   ```sh

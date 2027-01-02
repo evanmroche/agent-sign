@@ -103,7 +103,7 @@ func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "POST" || r.URL.String() != "/v1/push" || r.Host != pushHost || len(body) > pushwire.MaxBody || pushwire.StrictJSON(body, &c) != nil {
 		g.t.Errorf("bad call: %s %s%s %s", r.Method, r.Host, r.URL, body)
 	}
-	ticket, err := pushwire.OpenTicket(map[byte]*ecdh.PrivateKey{1: g.key}, pushHost, c.Ticket, time.Now())
+	ticket, err := pushwire.OpenTicket(map[byte]*ecdh.PrivateKey{1: g.key}, pushHost, c.Ticket)
 	if err != nil {
 		g.t.Errorf("ticket: %v", err)
 	} else if at, nonce, ok := pushwire.CheckCall(r.Header, ticket.Key, pushHost, body); !ok || time.Since(at).Abs() > time.Minute || g.nonces[nonce] {
@@ -467,7 +467,10 @@ func TestGatewayTicketEnd(t *testing.T) {
 	if h.s.devices[0].Ticket == nil {
 		t.Fatal("dropped too early")
 	}
-	if p := at(0); !strings.Contains(p, "the ticket has ended") || strings.Contains(p, "\n") || h.s.devices[0].Ticket != nil {
+	if at(0); h.s.devices[0].Ticket == nil {
+		t.Fatal("dropped with no wait")
+	}
+	if p := at(-ticketOverWait); !strings.Contains(p, "the ticket has ended") || strings.Contains(p, "\n") || h.s.devices[0].Ticket != nil {
 		t.Fatalf("at the end: %q", p)
 	}
 	select {
@@ -484,6 +487,26 @@ func TestGatewayTicketEnd(t *testing.T) {
 	waitResult(t, ch)
 	if len(g.tries()) != 0 {
 		t.Fatal("a push with no ticket")
+	}
+}
+
+// A wall clock that is ahead for a moment does not end a good ticket.
+func TestGatewayTicketAndAWrongClock(t *testing.T) {
+	h, _, _, _ := gatewayPhone(t)
+	for _, now := range []time.Time{
+		afterSleep(t, 400*24*time.Hour),
+		afterSleep(t, 400*24*time.Hour).Add(ticketOverWait - time.Minute),
+		time.Now().Add(ticketOverWait),                                    // right again
+		afterSleep(t, 400*24*time.Hour).Add(ticketOverWait + time.Minute), // a new wait starts
+	} {
+		h.s.Now = func() time.Time { return now }
+		h.s.Sweep()
+		if h.s.devices[0].Ticket == nil {
+			t.Fatalf("the ticket went at %v", now)
+		}
+	}
+	if ds, err := loadDevices(h.s.pairingPath()); err != nil || ds[0].Ticket == nil {
+		t.Fatalf("the file: %v", err)
 	}
 }
 

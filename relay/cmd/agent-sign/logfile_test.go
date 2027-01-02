@@ -1,9 +1,11 @@
 package main
 
 import (
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -60,6 +62,36 @@ func TestTrimLog(t *testing.T) {
 				t.Fatal("the log is another file now")
 			}
 		})
+	}
+}
+
+// The log stays small while the relay runs, and each line gets there.
+func TestLogIsCutWhileTheRelayRuns(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte(strings.Repeat(strings.Repeat("x", 99)+"\n", logMax/100-10)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	logger := log.New(trimWriter{path, out}, "", 0)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Go(func() {
+			for range 25 {
+				logger.Print("new ", strings.Repeat("y", 95))
+			}
+		})
+	}
+	wg.Wait()
+	b, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), "new "+strings.Repeat("y", 95)+"\n"); n != 100 || len(b) > logKeep+100*100 {
+		t.Fatalf("%d of 100 new lines, %d bytes", n, len(b))
 	}
 }
 

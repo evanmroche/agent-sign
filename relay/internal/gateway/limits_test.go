@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/evanmroche/agent-sign/relay/internal/pushwire"
 )
@@ -253,8 +254,7 @@ func TestOneNetworkCannotFillTheHosts(t *testing.T) {
 	}
 }
 
-// The clock of the server can go back. So the end of a nonce comes from the same clock as the check of the call,
-// and not from the clock of Go that only goes on.
+// The end of a nonce comes from the time that the call names.
 func TestNonceEndsByTheTimeOfTheCall(t *testing.T) {
 	t.Parallel()
 	l := newLimits(maxCap)
@@ -265,8 +265,8 @@ func TestNonceEndsByTheTimeOfTheCall(t *testing.T) {
 	if p, _ := l.take(from, nonce, l.key("t", ""), l.key("p", ""), at, now); p == nil {
 		t.Fatal("refused")
 	}
-	if l.nonces[nonce] != at {
-		t.Errorf("kept %v, want the time of the call %v", l.nonces[nonce], at)
+	if got, want := l.nonces[nonce], at.Add(nonceLife); !got.Round(0).Equal(want) {
+		t.Errorf("kept until %v, want %v", got, want)
 	}
 	l.sweep(at.Add(pushwire.MaxSkew + time.Second))
 	if len(l.nonces) != 1 {
@@ -275,6 +275,40 @@ func TestNonceEndsByTheTimeOfTheCall(t *testing.T) {
 	l.sweep(at.Add(nonceLife))
 	if len(l.nonces) != 0 {
 		t.Error("it stays")
+	}
+}
+
+// onTheWall is the time with a wall clock that is off by d, and the same monotonic reading. Only the runtime can make such a
+// time, so this writes the seconds in the wall word, which starts at bit 30.
+func onTheWall(t *testing.T, now time.Time, d time.Duration) time.Time {
+	t.Helper()
+	n := now
+	*(*uint64)(unsafe.Pointer(&n)) += uint64(d/time.Second) << 30
+	if n.Sub(now) != 0 || n.Round(0).Sub(now.Round(0)) != d {
+		t.Skip("the layout of time.Time changed")
+	}
+	return n
+}
+
+// A used call stays used when the wall clock is wrong for one sweep, or goes back.
+func TestNonceAndTheWallClock(t *testing.T) {
+	t.Parallel()
+	for _, off := range []time.Duration{time.Hour, -time.Hour} {
+		l := newLimits(maxCap)
+		now := time.Now()
+		from, _ := l.begin(netip.MustParseAddr("192.0.2.1"), now)
+		nonce := l.key("nonce", "a")
+		if p, _ := l.take(from, nonce, l.key("t", ""), l.key("p", ""), time.Unix(now.Unix(), 0), now); p == nil {
+			t.Fatal("refused")
+		}
+		later := time.Duration(0)
+		if off < 0 {
+			later = 30 * time.Minute // the time of the call comes again after this
+		}
+		l.sweep(onTheWall(t, now, off).Add(later))
+		if len(l.nonces) != 1 {
+			t.Errorf("%v: forgotten", off)
+		}
 	}
 }
 

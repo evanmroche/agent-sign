@@ -1005,8 +1005,8 @@ Other lines to know:
 | `push id=...` | A push failed, with the reason |
 | `agent: left out N more lines for uid=U` | One user caused too many lines |
 
-On a Mac, the install scripts cut a log over 5 MB to its last 1 MB. The relay and the desk do the same at
-each start. Nothing cuts a log while its program runs.
+On a Mac, the install scripts cut a log over 5 MB to its last 1 MB. The desk does the same at
+each start, and the relay also while it runs.
 
 ## Troubleshooting
 
@@ -1063,7 +1063,7 @@ Start with `sudo agent-sign health` and `sudo journalctl -u agent-sign -n 50`.
 | The banner says only `A request is waiting. Open Agent Sign.` | The iPhone was not unlocked since its restart. Unlock it once. |
 | Push times out | A firewall blocks the APNs hosts on port 443. With `push_gateway`, it is the host of the push service. |
 | **Banners: Not possible** on the page of the relay | The relay has no way to reach this copy of the app. For an app from the App Store, banners need version 1.1 of the app or later, and a relay of version 1.1.0 or later. Then set [`push_gateway`](../relay/README.md#push-through-the-push-service) to the host that the app was built with. With version 1.0, keep the app open. |
-| `health` is `ok`, but the phone is quiet | Check that banners are on for this relay. Then check **Notifications** in the settings of the app, which show **Time Sensitive** when it is off, and Focus on the iPhone. When you are at the Mac, the phone waits 15 seconds on purpose. With a push service, one user of the server causes at most 10 banners in 10 minutes and 150 a day. The log of the relay then has `no push id=`. |
+| `health` is `ok`, but the phone is quiet | Check that banners are on for this relay. Then check **Notifications** in the settings of the app, which show **Time Sensitive** when it is off, and Focus on the iPhone. When you are at the Mac, the phone waits 15 seconds on purpose, or half of `timeout_seconds` when that is shorter. With a push service, one user of the server causes at most 10 banners in 10 minutes and 150 a day. The log of the relay then has `no push id=`. |
 | The request is in the app, but no banner came | Push is off or late. Approve it in the app. |
 | No card on the Mac | Look at the page **Relays** in the desk window. The relay must have no warning. A card shows only for a key that the desk holds. |
 

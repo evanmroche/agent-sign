@@ -5,6 +5,14 @@ The newest changes are at the top. A release is a signed commit on `main` with t
 release gets fixes.
 
 ## Next release
+- **A push service with a wrong clock does less harm.** Each relay keeps its push ticket, so banners
+  come again when that clock is right.
+- **Banners come in time with a short timeout.** While you are at the Mac, the iPhone waits for half of `timeout_seconds` at
+  most, and never more than 15 seconds.
+- **The relay on a Mac cuts its log while it runs.** Before, it did so only at each start.
+- **The push service writes an alarm when its own clock is probably wrong.**
+- **`agent-sign-git-setup` changes nothing when a git setting has two values.** It names the setting. `agent-sign serve` refuses
+  an extra word.
 - **The upload to the App Store runs on GitHub.** After a release, the workflow `app-store` waits for the yes of the owner.
   Then it builds, signs, and uploads the iPhone app. When the owner turns it on, it also submits the app to App Review,
   and the version goes live after the approval of Apple.

@@ -174,6 +174,25 @@ git config --global --add user.signingkey "$(git config --global user.signingkey
 out=$(setup --undo); eq "exit status" "$?" 1
 has "names the setting" "$out" "could not put back user.signingkey"
 
+# refused KEY VALUE: git refuses to set a KEY with two values. The setup changes nothing, so the signing of before still works.
+refused() {
+  fresh; gpg_user; git config --global agent-sign.prefer mine; git config --global --add "$1" "$2"
+  before=$(git config --global --list)
+  out=$(setup 2>&1); eq "two values of $1: the setup fails" "$?" 1
+  has "two values of $1: names it" "$out" "$1 has more than one value"
+  eq "two values of $1: nothing changed" "$(git config --global --list)" "$before"
+  eq "two values of $1: the format stays" "$(git config --global gpg.format)" openpgp
+  setup --undo >/dev/null 2>&1
+  eq "two values of $1: the format after the undo" "$(git config --global gpg.format)" openpgp
+  eq "two values of $1: both stay" "$(git config --global --get-all "$1")" "$(printf '%s\n' "$before" | sed -n "s/^$1=//p")"
+}
+only git yk
+refused gpg.format openpgp
+refused gpg.ssh.program second
+refused agent-sign.prefer second
+refused user.signingkey second
+only git; fresh
+
 echo "== an included file that wins"
 only git yk
 # overridden KEY VALUE: the setup names KEY and the file that sets it. The undo works after that.
@@ -207,6 +226,15 @@ fresh
 # shellcheck disable=SC2016  # the inner shell expands it
 eq "sets the relay for one process tree" "$(setup --env >"$T/env"; sh -c '. "$1"; echo "$SSH_AUTH_SOCK $(git config gpg.ssh.program)"' sh "$T/env")" "$T/agent.sock $T/agent-sign-git"
 eq "leaves the global config alone" "$(config)" ""
+
+echo "== --env with an apostrophe in each path"
+odd="$T/o'bri'en \$HOME"; mkdir -p "$odd/home"
+cp "$T/agent-sign-git" "$odd/agent-sign-git"; ln -s "$T/agent.sock" "$odd/agent.sock"
+HOME=$odd/home AGENT_SIGN_SOCK=$odd/agent.sock AGENT_SIGN_GIT=$odd/agent-sign-git setup --env >"$T/env"
+# shellcheck disable=SC2016  # the inner shell expands it
+eq "the shell reads the same paths" "$(sh -c '. "$1"; echo "$SSH_AUTH_SOCK"; git config gpg.ssh.program; git config user.signingkey' sh "$T/env" 2>&1)" "$odd/agent.sock
+$odd/agent-sign-git
+$odd/home/.local/state/agent-sign/git-env.pub"
 
 echo "== a key comment with shell code"
 SSH_AUTH_SOCK=$AGENT_SIGN_SOCK ssh-add -q -D 2>/dev/null
