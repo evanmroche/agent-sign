@@ -125,16 +125,18 @@ readable() {
   tmp=$(mktemp -d)
   # shellcheck disable=SC2064 # the folder of now
   trap "rm -rf '$tmp'" EXIT
-  # The same strict fetch as "clone" in agent-sign-update.
-  git init -q --bare "$tmp/git"
-  git -C "$tmp/git" -c transfer.fsckObjects=true fetch -q --no-tags "file://$PWD" "+HEAD:refs/heads/main" ||
+  # The same strict fetch as "clone" in agent-sign-update. Git 3.0 makes new repos with SHA-256, and does not use a bare
+  # repo that it finds by itself. Older versions ignore a setting that they do not know.
+  bare() { git -C "$tmp/git" -c safe.bareRepository=all "$@"; }
+  GIT_DEFAULT_HASH=sha1 git init -q --bare "$tmp/git"
+  bare -c transfer.fsckObjects=true fetch -q --no-tags "file://$PWD" "+HEAD:refs/heads/main" ||
     { echo "git cannot copy the history of HEAD with strict checks, and a relay cannot either. The lines above say why." \
       "When they name an object, do not merge this. Make its commit again, for example with a squash" >&2; return 1; }
-  git -C "$tmp/git" rev-list refs/heads/main >"$tmp/commits" && [ -s "$tmp/commits" ] ||
+  bare rev-list refs/heads/main >"$tmp/commits" && [ -s "$tmp/commits" ] ||
     { echo "cannot list the commits of HEAD" >&2; return 1; }
   while read -r c; do
     rc=0
-    git -C "$tmp/git" -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$PWD/allowed_signers" -c gpg.program=false \
+    bare -c gpg.format=ssh -c "gpg.ssh.allowedSignersFile=$PWD/allowed_signers" -c gpg.program=false \
       -c gpg.openpgp.program=false -c gpg.x509.program=false verify-commit "$c" >/dev/null 2>"$tmp/why" || rc=$?
     [ "$rc" -gt 1 ] || continue
     echo "do not merge this: git cannot check the signature of $c. Make the commit again, for example with a squash: $(LC_ALL=C tr -c '[:print:]\n' '?' <"$tmp/why" | head -n 1)" >&2

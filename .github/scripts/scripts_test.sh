@@ -113,6 +113,12 @@ signed() { git -c gpg.format=ssh -c user.signingkey="$T/key" commit -q --allow-e
 echo "owner namespaces=\"git\" $(cat "$T/key.pub")" > allowed_signers
 git add . && signed one
 want 0 "signed by a key in allowed_signers" "allowed-signers.sh accepts a signed tip" "$here/allowed-signers.sh" --tip
+# Git 3.0 makes new repos with SHA-256 and reftable, and does not use a bare repo that it finds by itself.
+for d in GIT_DEFAULT_HASH=sha256 GIT_DEFAULT_REF_FORMAT=reftable \
+  "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=safe.bareRepository GIT_CONFIG_VALUE_0=explicit"; do
+  # shellcheck disable=SC2086 # a list of names with values
+  want 0 "signed by a key in allowed_signers" "allowed-signers.sh works with ${d%%=*} of Git 3.0" env $d "$here/allowed-signers.sh" --tip
+done
 # damaged <a line for the header> <date of the committer>: a merged side branch has such a commit.
 damaged() {
   local side who="T <t@example.com>" at
