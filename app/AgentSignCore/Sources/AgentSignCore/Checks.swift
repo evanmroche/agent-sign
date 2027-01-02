@@ -226,7 +226,7 @@ public enum Refusal: Equatable, Sendable {
          loginNamesAnotherHost, hostKeyType, hostSignature
     /// known_hosts of this Mac marks the host key as revoked, in this file.
     case revoked(file: String)
-    case notSignature, namespace(String), hash(String), noPayload, payloadMismatch, notGitObject, hiddenCharacters
+    case notSignature, namespace(String), hash(String), noPayload, payloadMismatch, notGitObject, notUTF8(isTag: Bool), hiddenCharacters
     case notPublicKey, certKeyType(String), renamed(String)
     /// The relay sent other content for a request that is on the screen.
     case changed
@@ -258,6 +258,7 @@ public enum Refusal: Equatable, Sendable {
         case .noPayload: return "No payload to check"
         case .payloadMismatch: return "Payload does not match"
         case .notGitObject: return "Payload is not a git object"
+        case .notUTF8(let isTag): return "\(isTag ? "Tag" : "Commit") text is not UTF-8"
         case .hiddenCharacters: return "Commit text has hidden control characters"
         case .notPublicKey: return "Not a public key"
         case .certKeyType(let type): return "Cannot certify a \(type) key"

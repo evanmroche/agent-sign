@@ -57,7 +57,7 @@ public final class NotificationCards: ObservableObject {
         count()
         guard let exp = new.exp else { return }
         // A request that ends in the queue waits no more.
-        let left = max(0, TimeInterval(exp) - now().timeIntervalSince1970)
+        let left = max(0, TimeInterval(exp) + TimeLeft.clockLimit - now().timeIntervalSince1970)
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(min(left, 3600)))
             self?.count()
@@ -70,8 +70,8 @@ public final class NotificationCards: ObservableObject {
         guard current != nil else { return }
         queue.removeAll { i in listed.contains(i.key) && !banners.contains(where: i.isSame) }
         listed = Set(banners.map(\.key))
-        let time = now().timeIntervalSince1970
-        for i in banners where i.exp.map({ TimeInterval($0) > time }) ?? true { add(i) }
+        let time = now()
+        for i in banners where i.exp.map({ !PushWire.isOver($0, now: time) }) ?? true { add(i) }
         count()
     }
 
@@ -97,7 +97,7 @@ public final class NotificationCards: ObservableObject {
     }
 
     private func dropEnded() {
-        queue.removeAll { $0.exp.map { TimeInterval($0) <= now().timeIntervalSince1970 } ?? false }
+        queue.removeAll { $0.exp.map { PushWire.isOver($0, now: now()) } ?? false }
     }
 
     private func count() {

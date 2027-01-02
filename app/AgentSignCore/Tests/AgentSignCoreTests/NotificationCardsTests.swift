@@ -77,15 +77,19 @@ final class NotificationCardsTests: XCTestCase {
         add("a", exp: 1_050)
         add("b", exp: 1_010)
         XCTAssertEqual(made["a"]?.waiting, 1)
-        now += 10
-        add("c", exp: 1_005)
+        // The clock of the relay can be slow by up to 120 seconds.
+        now += 129
+        add("c", exp: 1_010)
+        XCTAssertEqual(made["a"]?.waiting, 2)
+        now += 1
+        add("d", exp: 1_005)
         XCTAssertEqual(made["a"]?.waiting, 0)
         try await deny("a")
         XCTAssertNil(made["b"])
         XCTAssertEqual(closes, 1)
         // The notification can still be open for a moment.
-        add("d")
-        XCTAssertTrue(cards.current === made["d"])
+        add("e")
+        XCTAssertTrue(cards.current === made["e"])
     }
 
     private func banner(_ rid: String, exp: Int? = nil) -> NotificationCards.Item { .init(notification: "n-\(rid)", relay: relay, rid: rid, exp: exp) }
@@ -95,9 +99,13 @@ final class NotificationCardsTests: XCTestCase {
         cards.sync([banner("early")])
         XCTAssertNil(cards.current, "a card opens only for the banner that the owner holds")
         add("a")
-        cards.sync([banner("early"), banner("a"), banner("old", exp: 999)])
+        cards.sync([banner("early"), banner("a"), banner("old", exp: 880)])
         XCTAssertTrue(cards.current === made["a"])
         XCTAssertEqual(made["a"]?.waiting, 1)
+        // Just over by the clock of this device. The clock of the relay can be slow.
+        cards.sync([banner("early"), banner("a"), banner("old", exp: 880), banner("slow", exp: 881)])
+        XCTAssertEqual(made["a"]?.waiting, 2)
+        cards.sync([banner("early"), banner("a")])
         cards.sync([banner("early"), banner("a"), banner("late")])
         XCTAssertEqual(made["a"]?.waiting, 2)
         // Another device answered it, so its banner is gone.

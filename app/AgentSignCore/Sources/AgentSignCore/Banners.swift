@@ -12,7 +12,7 @@ public enum PushStep: Equatable {
     /// `sealed`: the push has a sealed part.
     public init(_ opened: PushWire.Opened, sealed: Bool, now: Date = Date()) {
         switch opened {
-        case .request(_, _, let exp?) where sealed && TimeInterval(exp) <= now.timeIntervalSince1970: self = .show(.over, card: false)
+        case .request(_, _, let exp?) where sealed && PushWire.isOver(exp, now: now): self = .show(.over, card: false)
         case .request(let relay, let rid, _): self = .fetch(relay, rid: rid)
         case .ended: self = .show(.over, card: false)
         // Only a paired relay can put its own text on the screen.
@@ -96,9 +96,9 @@ extension Banners {
         remove(where: { $0.rid == rid && $0.rk == rk }, done: done)
     }
 
-    /// Removes every banner whose request has expired.
+    /// Removes every banner whose request is over, whatever clock is right.
     public static func sweepExpired(now: Date = Date(), done: (() -> Void)? = nil) {
-        remove(where: { $0.exp.map { TimeInterval($0) <= now.timeIntervalSince1970 } ?? false }, done: done)
+        remove(where: { $0.exp.map { PushWire.isOver($0, now: now) } ?? false }, done: done)
     }
 
     private static func remove(where match: @escaping (PushWire.Fields) -> Bool, done: (() -> Void)?) {

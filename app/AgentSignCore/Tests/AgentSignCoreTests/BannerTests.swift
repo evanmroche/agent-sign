@@ -84,9 +84,12 @@ final class BannerTests: XCTestCase {
         func step(_ o: PushWire.Opened, sealed: Bool = true) -> PushStep { PushStep(o, sealed: sealed, now: now) }
         XCTAssertEqual(step(.request(r, rid: "a", exp: 1_001)), .fetch(r, rid: "a"))
         XCTAssertEqual(step(.request(r, rid: "a", exp: nil)), .fetch(r, rid: "a"))
-        XCTAssertEqual(step(.request(r, rid: "a", exp: 1_000)), .show(.over, card: false))
+        // The clock of the relay can be slow, so the relay says if a request that is just over has ended.
+        XCTAssertEqual(step(.request(r, rid: "a", exp: 1_000)), .fetch(r, rid: "a"))
+        XCTAssertEqual(step(.request(r, rid: "a", exp: 881)), .fetch(r, rid: "a"))
+        XCTAssertEqual(step(.request(r, rid: "a", exp: 880)), .show(.over, card: false))
         // Anyone can write the time of an open push, so the relay says how it ended.
-        XCTAssertEqual(step(.request(r, rid: "a", exp: 1_000), sealed: false), .fetch(r, rid: "a"))
+        XCTAssertEqual(step(.request(r, rid: "a", exp: 880), sealed: false), .fetch(r, rid: "a"))
         XCTAssertEqual(step(.ended(r, rid: "a")), .show(.over, card: false))
         XCTAssertEqual(step(.unknown), .show(.unpaired, card: false))
         XCTAssertEqual(step(.unknown, sealed: false), .show(.unpaired, card: true))

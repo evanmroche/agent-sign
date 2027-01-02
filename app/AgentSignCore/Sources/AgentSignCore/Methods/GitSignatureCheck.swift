@@ -22,7 +22,13 @@ public struct GitSignatureCheck: RequestCheck {
         guard let p = r.payload, let payload = Data(base64Encoded: p) else { return review.refuse(.noPayload) }
         guard Data(SHA512.hash(data: payload)) == sig.hash else { return review.refuse(.payloadMismatch) }
         // 4. Show the commit (or tag) that the hash covers.
-        guard let obj = GitObject(payload) else { return review.refuse(.notGitObject) }
+        guard let obj = GitObject(payload) else {
+            // A commit or a tag in another encoding gets its own reason. It is refused too.
+            guard String(data: payload, encoding: .utf8) == nil,
+                  let readable = GitObject(Data(String(decoding: payload, as: UTF8.self).utf8)) else { return review.refuse(.notGitObject) }
+            review.kind = readable.isTag ? .tag : .commit
+            return review.refuse(.notUTF8(isTag: readable.isTag))
+        }
         review.kind = obj.isTag ? .tag : .commit
         // git makes no tag with a space in its name. One of only spaces would show as nothing.
         if obj.isTag, obj.headers["tag"]?.first?.unicodeScalars.allSatisfy(\.properties.isWhitespace) != false { return review.refuse(.notGitObject) }

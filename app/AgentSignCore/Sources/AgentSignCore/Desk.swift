@@ -1000,6 +1000,7 @@ public final class DeskKeyManager: @unchecked Sendable {
         try store.updateKeys { keys in
             guard !keys.contains(where: { $0.name == name }) else { throw Refusal("Agent Sign already has \(name).") }
             guard !keys.contains(where: { $0.blob == id.blob }) else { throw Refusal("Agent Sign already has this key under another name.") }
+            try DeskKeyRules.checkRoom(existing: keys.count)
             return keys + [.init(name: name, line: pub.line(comment: "yubikey-\(name)"), source: .agent)]
         }
         return Outcome(ok: true, message: "Added \(name) (\(pub.fingerprint)) from the YubiKey.", words: Words(.ok, "Added \(name)"), publicKey: pub.line(comment: "yubikey-\(name)"),
@@ -1022,7 +1023,10 @@ public final class DeskKeyManager: @unchecked Sendable {
     /// YubiKey asks for a touch soon.
     public func createOnYubiKey(_ name: String, pin: String, beforeTouch: () -> Void = {}) async throws -> Outcome {
         guard let slot = KeyNames.yubiKeySlot(named: name) else { throw Refusal("\(name) is not a YubiKey slot name.") }
-        guard try !store.keysForWrite().contains(where: { $0.name == name }) else { throw Refusal("Agent Sign already has \(name).") }
+        let existing = try store.keysForWrite()
+        guard !existing.contains(where: { $0.name == name }) else { throw Refusal("Agent Sign already has \(name).") }
+        // Before the PIN and the key: a key on the YubiKey stays there.
+        try DeskKeyRules.checkRoom(existing: existing.count)
         guard DeskKeyRules.isPlausiblePIN(pin) else { throw Refusal("A YubiKey PIN has 6 to 8 characters.", CardText.pin(.notAPIN)) }
         let serial = try yubiKeySerial()
         // What needs no PIN comes first, so a full slot costs no try.

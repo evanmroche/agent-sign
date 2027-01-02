@@ -528,6 +528,9 @@ public enum CardText {
         case .revoked(let file):
             return ("this \(w.name) marks the host key as revoked",
                     "The mark is in \(file).")
+        case .notUTF8(let isTag):
+            // git uses i18n.commitEncoding only for commits.
+            return ("the message is not UTF-8", isTag ? "Write the message in UTF-8, and make the tag again." : "Set i18n.commitEncoding to UTF-8, and commit again.")
         case .hiddenCharacters: return ("the message has hidden control characters", "They can hide what the text says.")
         case .unknownKey:
             return ("this key is not on this \(w.name)", "It was deleted or replaced. Open \(w.app) to send the key list again.")

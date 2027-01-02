@@ -10,7 +10,7 @@ final class CardTextTests: XCTestCase {
     static let refusals: [Refusal] = [
         .anotherRelay, .badID, .badBase64, .unknownKey, .notLogin, .loginNamesAnotherKey, .userName, .noUser, .noHostBinding,
         .anotherSession, .loginNamesAnotherHost, .hostKeyType, .hostSignature, .revoked(file: "~/.ssh/known_hosts"), .notSignature,
-        .namespace("file"), .hash("sha256"), .noPayload, .payloadMismatch, .notGitObject, .hiddenCharacters, .notPublicKey,
+        .namespace("file"), .hash("sha256"), .noPayload, .payloadMismatch, .notGitObject, .notUTF8(isTag: false), .notUTF8(isTag: true), .hiddenCharacters, .notPublicKey,
         .certKeyType("ssh-rsa"), .renamed("lab"), .changed, .anotherRequest,
     ]
     static let troubles: [RelayTrouble] = [
@@ -80,6 +80,22 @@ final class CardTextTests: XCTestCase {
         XCTAssertEqual(v.kind, .tag)
         XCTAssertEqual(CardText.banner(v).title, "Refused: Git tag")
         XCTAssertEqual(CardText.banner(v).body, "The message has hidden control characters. Press and hold to review.")
+    }
+
+    /// "é" of ISO-8859-1. The reason must not be about hidden characters.
+    func testAMessageThatIsNotUTF8() {
+        let head = "tree \(checks.objectID)\nauthor A <a@b> 1 +0000\ncommitter A <a@b> 1 +0000\nencoding ISO-8859-1\n\ncaf"
+        let v = checks.git(Data(head.utf8) + Data([0xE9, 0x0A]))
+        XCTAssertEqual(v.refusal, .notUTF8(isTag: false))
+        XCTAssertEqual(v.kind, .commit)
+        let tag = checks.git(Data("object \(checks.objectID)\ntype commit\ntag v1\n\ncaf".utf8) + Data([0xE9]))
+        XCTAssertEqual(tag.refusal, .notUTF8(isTag: true))
+        XCTAssertEqual(tag.kind, .tag)
+        XCTAssertEqual(checks.git(Data([0xE9, 0x0A, 0x0A])).refusal, .notGitObject)
+        XCTAssertEqual(CardText.refusal(.notUTF8(isTag: false), relay: relay, .iPhone),
+                       Words(.danger, "Refused: the message is not UTF-8", "Set i18n.commitEncoding to UTF-8, and commit again."))
+        // That setting does nothing for a tag.
+        XCTAssertEqual(CardText.refusal(.notUTF8(isTag: true), relay: relay, .iPhone).sentence, "Write the message in UTF-8, and make the tag again.")
     }
 
     // MARK: Errors

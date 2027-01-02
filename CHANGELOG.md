@@ -8,6 +8,10 @@ release gets fixes.
 - **The upload to the App Store runs on GitHub.** After a release, the workflow `app-store` waits for the yes of the owner.
   Then it builds, signs, and uploads the iPhone app. When the owner turns it on, it also submits the app to App Review,
   and the version goes live after the approval of Apple.
+- **The iPhone asks the relay before it says that a request has ended.** Before, a slow clock of the relay could hide a request
+  that still waited.
+- **A commit that is not UTF-8 gets the right reason.** The card says so, and what to do.
+- **Agent Sign Desk keeps to 16 keys.** With more, each relay refused the whole list.
 - **The session cap reads the time that you picked for each account.** Before, a certificate login to an account other than
   `USER` ended after `MAX_AGE`. Install the cap again: see "The session cap and the unlock helper" in
   [docs/operations.md](docs/operations.md#the-session-cap-and-the-unlock-helper). Your config can stay as it is. `MAX_AGE`

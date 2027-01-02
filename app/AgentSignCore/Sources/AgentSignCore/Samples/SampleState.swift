@@ -223,6 +223,7 @@ public struct SampleState: Equatable {
     refused.notgit both no
     refused.namespace both no
     refused.hash both no
+    refused.notutf8 both no
     refused.hidden both no
     refused.unknownkey both no
     refused.damaged both no

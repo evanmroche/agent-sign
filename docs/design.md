@@ -541,6 +541,7 @@ matches. It says `You trust this key, but this login does not name it`.
    - Commit: `tree`, any number of `parent`, `author`, `committer`, then extra headers.
    - Tag: `object`, `type`, `tag`, then an optional `tagger`, and nothing else.
      A name of only spaces is refused.
+   - Each one is UTF-8. Another encoding: **Refused: Commit text is not UTF-8**, or **Tag text**.
 5. The payload has no characters that do not show or that change the text around them: control and
    format characters, Unicode line separators, Hangul fillers, the variation selectors U+FE00
    to U+FE0D, and characters that fonts draw as nothing, such as U+FFFC. Emoji that are joined with a zero-width joiner are refused too. Tabs and newlines
@@ -966,7 +967,7 @@ and `exp` in place of `b`, and the collapse ID is the request ID. Apple then see
 |------|--------|
 | No key opens it | `Not from a paired relay`, with no sound and no card |
 | An open push from a relay that is not paired | `Not from a paired relay`, with no sound. The card can sign nothing. |
-| `exp` in a sealed push is in the past | `This request has ended.` |
+| `exp` in a sealed push is more than 120 seconds in the past | `This request has ended.` Before that, the phone asks the relay, because the two clocks can differ |
 | No request in it | `The push names no request. Open Agent Sign to see what waits.`, with no sound |
 | The keychain or the relay list cannot be read | The fixed text. This is so after a restart, until the first unlock. |
 
@@ -995,7 +996,7 @@ the relay took the new one, for pushes that are on their way.
   device that got no alert gets no clear push.
 - The app removes the delivered banner of that request. iOS may delay or drop background pushes. So
   the app (when it comes to the front) and the service extension (on each new push) also remove
-  every banner whose `exp` has passed.
+  every banner whose `exp` passed more than 120 seconds ago.
 
 ### The push service
 

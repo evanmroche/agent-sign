@@ -299,6 +299,7 @@ final class RefusedCardSamples: SampleSet {
             card("refused.notgit") { R.git("hello") },
             card("refused.namespace") { git("file") },
             card("refused.hash") { git("git", "sha256") },
+            card("refused.notutf8") { other(.notUTF8(isTag: false)) },
             card("refused.hidden") { R.commit("Fix\u{202E} the pod timer drift") },
             card("refused.unknownkey") { R.git(commit) { $0.publicKey = R.hostKey(6).base64EncodedString() } },
             card("refused.damaged") { R.login { $0.data = Data("hello".utf8).base64EncodedString() } },

@@ -56,6 +56,10 @@ public enum PushWire {
         return Store.pushSent(rk)?.ticket.map { TimeInterval($0.ends) - now.timeIntervalSince1970 < 14 * 86400 } ?? false
     }
 
+    /// True when a request with this end is over, also when the clock of the relay is slow. Before that, only the
+    /// relay knows, and its signed answer decides.
+    static func isOver(_ exp: Int, now: Date) -> Bool { TimeInterval(exp) + TimeLeft.clockLimit <= now.timeIntervalSince1970 }
+
     struct Fields: Equatable {
         var rid, rk: String
         var exp: Int?

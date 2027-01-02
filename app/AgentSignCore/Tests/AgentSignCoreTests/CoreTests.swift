@@ -704,6 +704,17 @@ final class KeyRulesTests: XCTestCase {
         XCTAssertEqual(KeyRules.newName(kind: .git, label: "x", existing: full), .full)
     }
 
+    /// The command line and the YubiKey have the limit too. Every relay refuses a list with more keys.
+    func testTheDeskMakesNoKeyOverTheLimit() throws {
+        let almost = (1..<KeyRules.maxKeys).map { "mac-git-\($0)" }
+        XCTAssertEqual(try DeskKeyRules.newMacKeyName(kind: .git, label: "x", existing: almost), "mac-git-x")
+        XCTAssertNoThrow(try DeskKeyRules.checkRoom(existing: almost.count))
+        XCTAssertThrowsError(try DeskKeyRules.newMacKeyName(kind: .git, label: "x", existing: almost + ["mac-login"])) {
+            XCTAssertEqual(($0 as? DeskKeyRules.Refusal)?.description, "A relay takes at most 16 keys. Delete one first.")
+        }
+        XCTAssertThrowsError(try DeskKeyRules.checkRoom(existing: KeyRules.maxKeys))
+    }
+
     func testDeleteRefusal() {
         let work = PhoneKey(name: "login-work")!
         XCTAssertNotNil(KeyRules.deleteRefusal(.transport, signing: ["login", "git"], relays: []))

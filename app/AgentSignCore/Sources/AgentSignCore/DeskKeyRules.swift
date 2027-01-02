@@ -32,9 +32,15 @@ public enum DeskKeyRules {
     /// The kinds the owner can make as a Mac Secure Enclave key.
     public static let macKinds: [KeyKind] = [.login, .git]
 
+    /// Refuses one more key when the desk has the most that a relay takes. With more, every relay refuses the whole list.
+    public static func checkRoom(existing: Int) throws {
+        guard existing < KeyRules.maxKeys else { throw Refusal(KeyRules.NewName.full.text, canTryAgain: false) }
+    }
+
     /// The name for a new Mac Secure Enclave key, or why not.
     public static func newMacKeyName(kind: KeyKind, label: String, existing: [String]) throws -> String {
         guard macKinds.contains(kind) else { throw Refusal("A Mac key can be SSH login or Git signing only.") }
+        try checkRoom(existing: existing.count)
         guard let name = KeyNames.make(kind: kind, label: label, prefix: KeyNames.macPrefix) else {
             throw Refusal("That label makes a name longer than \(KeyNames.maxLength) characters. Use a shorter label.")
         }
